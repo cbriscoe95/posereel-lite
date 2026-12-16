@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <title>PoseReel Lite</title>
 <meta name="claude:search" content="A phone video player for posing and fitness clips. Pick videos from the phone, play them in slow motion, loop a range, step frame by frame, star frames into a gallery, and save stills or slowed-down clips. Dark interface with a lime accent, like a compact video editor.">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,7 +16,7 @@
 :root{color-scheme:dark;--bg:#0b0c0e;--p1:#131519;--p2:#1a1d22;--p3:#22262d;--line:#2a2f37;--ink:#e9ebee;--mut:#8a919c;--acc:#c6f432;--acc-ink:#10130a;--warn:#ff8a5c;
 --st:env(safe-area-inset-top);--sb:env(safe-area-inset-bottom);--sl:env(safe-area-inset-left);--sr:env(safe-area-inset-right)}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
-html,body{height:100%;margin:0}
+html,body{height:100%;margin:0;touch-action:manipulation;overscroll-behavior:none}
 body{background:var(--bg);color:var(--ink);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;overflow:hidden;display:flex;flex-direction:column;-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
 [hidden]{display:none!important}
 button,input{font:inherit;color:inherit}
@@ -293,6 +293,18 @@ function toast(msg, ms = 2600) {
 }
 const fmt = t => { if (!isFinite(t)) t = 0; const m = Math.floor(t / 60), s = t - m * 60; return m + ':' + (s < 10 ? '0' : '') + s.toFixed(2); };
 const speedLabel = s => s >= 1 ? s + '×' : '1/' + Math.round(1 / s);
+
+/* ---------- no page zoom: double-tap and pinch zoom only the clip or frame, never the app's buttons ---------- */
+for (const ev of ['gesturestart', 'gesturechange', 'gestureend']) document.addEventListener(ev, e => e.preventDefault(), { passive: false });
+document.addEventListener('touchmove', e => { if (e.touches.length > 1) e.preventDefault(); }, { passive: false });
+let lastTouchEnd = 0;
+// quick second tap on empty space would zoom the page; buttons keep every tap (touch-action covers them)
+document.addEventListener('touchend', e => {
+  const now = Date.now();
+  if (now - lastTouchEnd < 350 && e.cancelable && !e.target.closest('button,input,a,[role=button],#stage,#lbStage,.bar')) e.preventDefault();
+  lastTouchEnd = now;
+}, { passive: false });
+document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
 
 /* ---------- hidden helper videos (thumbnails, frame rate, gallery, video saving).
    iOS only loads and decodes a video that is in the page, and often only once it has played,

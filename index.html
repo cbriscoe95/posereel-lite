@@ -89,7 +89,15 @@ h3:first-child{margin-top:0}
 .sheet label{display:block;margin:10px 0 4px;color:var(--mut);font-size:13px}
 .seg{display:flex;gap:4px;flex-wrap:wrap}
 .prog{height:8px;background:var(--p3);border-radius:4px;overflow:hidden;margin:12px 0 6px}
-.prog i{display:block;height:100%;width:0;background:var(--acc)}
+.prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.imp{background:var(--p2);border:1px solid var(--line);border-radius:12px;padding:8px 12px 10px;margin-bottom:12px}
+.improw{display:flex;align-items:center;gap:8px;font-weight:600}
+.improw span{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.improw button{min-height:32px;min-width:32px;padding:0}
+.imp .prog{margin:6px 0 4px}
+.impsub{color:var(--mut);font-size:13px}
+.prog.busy{background-image:linear-gradient(90deg,transparent,rgba(255,255,255,.12),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:sweep 1.3s linear infinite}
+@keyframes sweep{from{background-position:-60% 0}to{background-position:160% 0}}
 .fgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:6px}
 .fgrid button{padding:0;min-height:0;border-radius:8px;overflow:hidden;position:relative;display:block}
 .fgrid img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;background:#000}
@@ -118,7 +126,7 @@ h3:first-child{margin-top:0}
   #viewer .row.main .t{order:9;flex-basis:100%;text-align:left;padding-left:4px}
   #viewer .panel{width:300px;height:100%;overflow-y:auto;border-top:0;border-left:1px solid var(--line);padding-top:calc(var(--st) + 6px)}
 }
-@media (prefers-reduced-motion:reduce){.edge{transition:none}}
+@media (prefers-reduced-motion:reduce){.edge,.prog i{transition:none}.prog.busy{animation:none}}
 </style>
 </head>
 <body>
@@ -134,6 +142,11 @@ h3:first-child{margin-top:0}
 </header>
 
 <section id="clipsView" class="view"><div class="scroll">
+  <div id="imp" class="imp" hidden>
+    <div class="improw"><span id="impMsg"></span><button id="impX" class="ghost" aria-label="Hide">×</button></div>
+    <div class="prog busy"><i id="impBar"></i></div>
+    <div class="impsub" id="impSub"></div>
+  </div>
   <div id="clipGrid" class="grid"></div>
   <div id="clipsEmpty" class="empty" hidden>
     <h2>Pick clips to watch</h2>
@@ -341,23 +354,62 @@ async function saveFile(blob, name) {
 }
 
 /* ---------- adding clips ---------- */
-$('addBtn').onclick = $('addBtn2').onclick = () => $('picker').click();
+/* import progress card: shown while iOS hands the video over, then for each step of adding it */
+let importing = false, waitTimer = null;
+const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
+function impShow(msg, frac, sub) {
+  $('imp').hidden = false; $('impMsg').textContent = msg;
+  $('impBar').style.width = frac == null ? '0' : Math.round(frac * 100) + '%';
+  $('impSub').textContent = sub || '';
+}
+function impHide() { $('imp').hidden = true; clearTimeout(waitTimer); renderClips(); }
+$('impX').onclick = () => { if (!importing) impHide(); else $('imp').hidden = true; };
+$('addBtn').onclick = $('addBtn2').onclick = () => {
+  $('picker').click();
+  // when the picker closes, iOS may still be copying the video out of Photos before the app gets it
+  const back = () => {
+    if (document.visibilityState === 'hidden') return;
+    window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back);
+    setTimeout(() => {
+      if (importing) return;
+      show('clipsView');
+      impShow('Getting the video from Photos…', null, 'iOS is preparing it. Long or large videos can take a minute.'); renderClips();
+      clearTimeout(waitTimer); waitTimer = setTimeout(() => { if (!importing) impHide(); }, 180000);
+    }, 600);
+  };
+  setTimeout(() => { window.addEventListener('focus', back); document.addEventListener('visibilitychange', back); }, 300);
+};
+$('picker').addEventListener('cancel', () => { if (!importing) impHide(); });
 $('picker').onchange = async e => {
   const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) { impHide(); return; }
+  importing = true; clearTimeout(waitTimer); show('clipsView'); renderClips();
   let n = 0; const failed = [];
-  for (const f of files) {
-    const id = f.name + '|' + f.size + '|' + (f.lastModified || 0);
-    if (clips.some(c => c.id === id)) continue;
-    const c = { id, name: f.name, file: f, size: f.size, added: Date.now() };
-    try { await probe(c); } catch (err) { failed.push(f.name + ': ' + (err && err.message || 'unknown problem')); if (c.url) URL.revokeObjectURL(c.url); continue; }
-    c.fps = await measureFps(c.url);
-    clips.unshift(c); n++;
-    if (db) {
-      try { await put('clips', { id, name: c.name, file: f, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps }); }
-      catch { c.unsaved = true; }
+  const total = files.length;
+  try {
+    for (let i = 0; i < total; i++) {
+      const f = files[i];
+      const head = (total > 1 ? `Adding clip ${i + 1} of ${total}: ` : 'Adding ') + f.name;
+      const at = k => (i + k) / total;
+      const id = f.name + '|' + f.size + '|' + (f.lastModified || 0);
+      if (clips.some(c => c.id === id)) continue;
+      const c = { id, name: f.name, file: f, size: f.size, added: Date.now() };
+      impShow(head, at(0.05), `Reading the video (${mb(f.size)})…`);
+      try { await probe(c); } catch (err) { failed.push(f.name + ': ' + (err && err.message || 'unknown problem')); if (c.url) URL.revokeObjectURL(c.url); continue; }
+      impShow(head, at(0.3), 'Finding the frame rate…');
+      c.fps = await measureFps(c.url);
+      clips.unshift(c); n++;
+      renderClips();
+      if (db) {
+        impShow(head, at(0.5), `Saving to phone storage (${mb(f.size)})…`);
+        try { await put('clips', { id, name: c.name, file: f, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps }); }
+        catch { c.unsaved = true; }
+      }
+      impShow(head, at(1), 'Done');
     }
-    renderClips();
-  }
+  } finally { importing = false; }
+  impShow(n ? (n === 1 ? 'Clip added' : n + ' clips added') : 'Nothing added', 1, '');
+  setTimeout(impHide, 1500);
   if (failed.length) toast((failed.length > 1 ? failed.length + ' files could not be opened. ' : 'Could not open ') + failed[0], 9000);
   if (clips.some(c => c.unsaved)) toast('Phone storage is full: some clips will be gone next time');
   if (n === 1 && files.length === 1) openClip(clips[0]);
@@ -376,7 +428,7 @@ async function probe(c) {
 }
 
 function renderClips() {
-  $('clipsEmpty').hidden = clips.length > 0;
+  $('clipsEmpty').hidden = clips.length > 0 || importing || !$('imp').hidden;
   $('clipGrid').innerHTML = clips.map((c, i) => {
     const n = frames.filter(f => f.clip === c.id).length;
     return `<div class="tile" data-i="${i}" role="button" tabindex="0">

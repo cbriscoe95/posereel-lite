@@ -79,7 +79,8 @@ h3:first-child{margin-top:0}
 .round{border-radius:50%;padding:0;border:0}
 .vtop .round,#lb .vtop .round{background:rgba(0,0,0,.5);color:#fff}
 #stage{flex:1;position:relative;overflow:hidden;touch-action:none;background:#000}
-#vid{position:absolute;left:50%;top:50%;transform-origin:50% 50%;background:#000}
+#vid,#vcv{position:absolute;left:50%;top:50%;transform-origin:50% 50%;background:#000}
+#vcv{pointer-events:none}
 .edge{position:absolute;top:0;bottom:0;width:26%;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .15s;pointer-events:none;color:#fff}
 .edge.l{left:0;background:linear-gradient(90deg,rgba(255,255,255,.12),transparent)}
 .edge.r{right:0;background:linear-gradient(270deg,rgba(255,255,255,.12),transparent)}
@@ -240,7 +241,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <button class="round" id="soundBtn" aria-label="Sound off"><svg class="i" viewBox="0 0 24 24" id="soundIco"></svg></button>
   </div>
   <div id="stage">
-    <div class="zoomer" id="vZoom"><video id="vid" playsinline muted preload="auto"></video></div>
+    <div class="zoomer" id="vZoom"><video id="vid" playsinline muted preload="auto"></video><canvas id="vcv" hidden></canvas></div>
     <button id="fitBtn" class="fit" hidden>Fit</button>
     <div class="edge l"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></div>
     <div class="edge r"><svg class="i" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>
@@ -313,7 +314,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-17e';
+const APP_VERSION = '2026-12-17f';
 const COMMON_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120, 240];
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
@@ -690,8 +691,10 @@ function layout() {
   const vw = vid.videoWidth, vh = vid.videoHeight;
   const sw = side ? vh : vw, sh = side ? vw : vh;
   const k = Math.min(W / sw, H / sh);
-  vid.style.width = vw * k + 'px'; vid.style.height = vh * k + 'px';
-  vid.style.transform = `translate(-50%,-50%) rotate(${turn}deg)`;
+  for (const el of [vid, vcv]) {
+    el.style.width = vw * k + 'px'; el.style.height = vh * k + 'px';
+    el.style.transform = `translate(-50%,-50%) rotate(${turn}deg)`;
+  }
   refreshLook();
 }
 new ResizeObserver(layout).observe(stage);
@@ -781,6 +784,7 @@ function loopCheck() {
 function pct(t) { return dur ? (t / dur * 100) + '%' : '0'; }
 function tick() {
   if (!cur) return;
+  drawLook();
   loopCheck();
   const t = vid.currentTime;
   $('fill').style.width = pct(t); $('knob').style.left = pct(t);
@@ -1079,9 +1083,8 @@ async function openFrame(i) {
   const v = lb.v;
   await seekTo(v, (n + 0.5) / gal.fps);
   if (seq !== lb.seq) return;
-  const src = grab(v, galSet(c).turn || 0), cv = $('lbCv');
-  cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(src, 0, 0);
-  refreshLook();
+  const src = lb.raw = grab(v, galSet(c).turn || 0), cv = $('lbCv');
+  cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(withLook(src, galSet(c)), 0, 0);
 }
 function closeLb() {
   $('lb').hidden = true; lbZ.reset();
@@ -1118,10 +1121,10 @@ lbStage.onpointerup = e => {
   lg = null;
 };
 lbStage.onpointercancel = e => { lbZ.up(e); if (lg) clearTimeout(lg.rep); lg = null; };
-$('lbSave').onclick = async () => saveFile(await toBlob(withLook($('lbCv'), galSet(gal.clip))), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
+$('lbSave').onclick = async () => saveFile(await toBlob($('lbCv')), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
 $('lbStar').onclick = async () => {
   const c = gal.clip, n = gal.list[lb.i], have = starOf(c, n);
-  if (have) await removeFrame(have); else await addStar(c, n, (n + 0.5) / gal.fps, $('lbCv'));
+  if (have) await removeFrame(have); else await addStar(c, n, (n + 0.5) / gal.fps, lb.raw);
   $('lbStar').classList.toggle('on', !have);
 };
 $('lbOpen').onclick = () => { const c = gal.clip, n = gal.list[lb.i]; closeLb(); openClip(c, n); };
@@ -1262,21 +1265,21 @@ function lookFilter(s, key, hPx) {
 }
 /** Bring every picture's look up to date: the player, the frame gallery and the full-screen frame. */
 function refreshLook() {
-  if (cur) { const side = cs().turn % 180 !== 0; vid.style.filter = lookFilter(lookOff ? null : cs(), 'vid', (side ? vid.offsetWidth : vid.offsetHeight) || 400); }
+  vDirty = true;
   if (gal.clip) {
     const img = $('fgrid').querySelector('img');
     $('fgrid').style.setProperty('--look', lookFilter(galSet(gal.clip), 'grid', img && img.clientHeight || 150) || 'none');
-    if (!$('lb').hidden) $('lbCv').style.filter = lookFilter(galSet(gal.clip), 'lb', $('lbCv').clientHeight || 400);
   }
 }
 
-/* in saved stills and videos: WebGL, with the same tables and unsharp masks */
-const GL = {};
-function glSetup() {
-  if ('gl' in GL) return GL.gl;
-  const cv = document.createElement('canvas'), gl = cv.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true });
-  GL.cv = cv; GL.gl = gl;
-  if (!gl) return null;
+/* WebGL, with the same tables and unsharp masks: the player's picture (iOS draws no SVG filter on a video)
+   and saved stills and videos */
+const GLS = new Map();
+function glFor(cv) {
+  if (GLS.has(cv)) return GLS.get(cv);
+  const gl = cv.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true }), G = gl && { gl, cv, rt: [], w: 0, h: 0 };
+  GLS.set(cv, G);
+  if (!G) return null;
   const vs = 'attribute vec2 p;varying vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
   const prog = fs => {
     const pr = gl.createProgram();
@@ -1287,41 +1290,40 @@ function glSetup() {
     return pr;
   };
   // l: the three 256-entry tables in its r, g and b
-  GL.lut = prog('uniform sampler2D l;vec2 at(float v){return vec2(v*255./256.+.5/256.,.5);}void main(){vec3 c=texture2D(s,u).rgb;gl_FragColor=vec4(texture2D(l,at(c.r)).r,texture2D(l,at(c.g)).g,texture2D(l,at(c.b)).b,1.);}');
+  G.lut = prog('uniform sampler2D l;vec2 at(float v){return vec2(v*255./256.+.5/256.,.5);}void main(){vec3 c=texture2D(s,u).rgb;gl_FragColor=vec4(texture2D(l,at(c.r)).r,texture2D(l,at(c.g)).g,texture2D(l,at(c.b)).b,1.);}');
   // a Gaussian blur along d (one sigma, in texture units): 25 taps over ±3 sigma
-  GL.blur = prog('uniform vec2 d;void main(){vec3 a=vec3(0.);float w=0.;for(int i=-12;i<=12;i++){float k=float(i)/4.;float g=exp(-.5*k*k);a+=g*texture2D(s,u+d*k).rgb;w+=g;}gl_FragColor=vec4(a/w,1.);}');
+  G.blur = prog('uniform vec2 d;void main(){vec3 a=vec3(0.);float w=0.;for(int i=-12;i<=12;i++){float k=float(i)/4.;float g=exp(-.5*k*k);a+=g*texture2D(s,u+d*k).rgb;w+=g;}gl_FragColor=vec4(a/w,1.);}');
   // unsharp mask: (1 + k) * picture - k * blurred
-  GL.mix = prog('uniform sampler2D b;uniform float k;void main(){gl_FragColor=vec4((1.+k)*texture2D(s,u).rgb-k*texture2D(b,u).rgb,1.);}');
+  G.mix = prog('uniform sampler2D b;uniform float k;void main(){gl_FragColor=vec4((1.+k)*texture2D(s,u).rgb-k*texture2D(b,u).rgb,1.);}');
   gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-  GL.tex = () => {
+  G.tex = () => {
     const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
     for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_2D, k, gl.LINEAR);
     for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T]) gl.texParameteri(gl.TEXTURE_2D, k, gl.CLAMP_TO_EDGE);
     return t;
   };
-  GL.src = GL.tex(); GL.l = GL.tex(); GL.rt = []; GL.w = GL.h = 0;
-  return gl;
+  G.src = G.tex(); G.l = G.tex();
+  return G;
 }
-/** The picture on canvas src with look s (a clip's settings), on src itself (inPlace) or on a new canvas. */
-function withLook(src, s, inPlace) {
-  const w = src.width, h = src.height, ops = s && (s.cv || s.adj) ? lookOps(s, h) : null;
-  const gl = ops && (ops.fns || ops.sp.length) ? glSetup() : null;
-  if (!gl) return src;
-  if (GL.w !== w || GL.h !== h) {
-    for (const r of GL.rt) { gl.deleteTexture(r.t); gl.deleteFramebuffer(r.f); }
-    GL.cv.width = GL.w = w; GL.cv.height = GL.h = h;
-    GL.rt = [0, 1, 2, 3].map(() => {
-      const t = GL.tex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+const hasOps = ops => !!ops && (!!ops.fns || ops.sp.length > 0);
+/** Draw src (a canvas or video) with the look's ops onto G's canvas, w × h pixels. */
+function glLook(G, src, w, h, ops) {
+  const gl = G.gl;
+  if (G.w !== w || G.h !== h) {
+    for (const r of G.rt) { gl.deleteTexture(r.t); gl.deleteFramebuffer(r.f); }
+    G.cv.width = G.w = w; G.cv.height = G.h = h;
+    G.rt = [0, 1, 2, 3].map(() => {
+      const t = G.tex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
       return { t, f };
     });
   }
   gl.viewport(0, 0, w, h);
-  gl.bindTexture(gl.TEXTURE_2D, GL.src); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, G.src); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
   const pass = (pr, ins, to, set) => {
     gl.useProgram(pr);
     ins.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); });
@@ -1330,29 +1332,55 @@ function withLook(src, s, inPlace) {
     gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.f : null);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
-  const pick = (...not) => GL.rt.find(r => !not.includes(r.t));
-  let c = GL.src;
+  const pick = (...not) => G.rt.find(r => !not.includes(r.t));
+  let c = G.src;
   if (ops.fns) {
     const tb = new Uint8Array(1024);
     for (let i = 0; i < 256; i++) { tb[i * 4] = ops.fns.r(i / 255) * 255 + .5; tb[i * 4 + 1] = ops.fns.g(i / 255) * 255 + .5; tb[i * 4 + 2] = ops.fns.b(i / 255) * 255 + .5; tb[i * 4 + 3] = 255; }
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, GL.l);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, G.l);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, tb);
-    const o = pick(); pass(GL.lut, [c, GL.l], o, u => gl.uniform1i(u('l'), 1)); c = o.t;
+    const o = pick(); pass(G.lut, [c, G.l], o, u => gl.uniform1i(u('l'), 1)); c = o.t;
   }
   for (const [g, k] of ops.sp) {
     const b1 = pick(c), b2 = pick(c, b1.t);
-    pass(GL.blur, [c], b1, u => gl.uniform2f(u('d'), g / w, 0));
-    pass(GL.blur, [b1.t], b2, u => gl.uniform2f(u('d'), 0, g / h));
+    pass(G.blur, [c], b1, u => gl.uniform2f(u('d'), g / w, 0));
+    pass(G.blur, [b1.t], b2, u => gl.uniform2f(u('d'), 0, g / h));
     const o = pick(c, b2.t);
-    pass(GL.mix, [c, b2.t], o, u => { gl.uniform1i(u('b'), 1); gl.uniform1f(u('k'), k); });
+    pass(G.mix, [c, b2.t], o, u => { gl.uniform1i(u('b'), 1); gl.uniform1f(u('k'), k); });
     c = o.t;
   }
-  pass(GL.mix, [c, c], null, u => { gl.uniform1i(u('b'), 1); gl.uniform1f(u('k'), 0); });
+  pass(G.mix, [c, c], null, u => { gl.uniform1i(u('b'), 1); gl.uniform1f(u('k'), 0); });
+}
+/** The picture on canvas src with look s (a clip's settings), on src itself (inPlace) or on a new canvas. */
+let offCv = null;
+function withLook(src, s, inPlace) {
+  const w = src.width, h = src.height, ops = s && (s.cv || s.adj) ? lookOps(s, h) : null;
+  const G = hasOps(ops) ? glFor(offCv ||= document.createElement('canvas')) : null;
+  if (!G) return src;
+  glLook(G, src, w, h, ops);
   let out = src;
   if (!inPlace) { out = document.createElement('canvas'); out.width = w; out.height = h; }
-  const x = out.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(GL.cv, 0, 0);
+  const x = out.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(G.cv, 0, 0);
   return out;
 }
+/* the player: a canvas over the video, drawn whenever the frame or the look changes */
+const vcv = $('vcv');
+let vDirty = true, vLast = -1;
+function drawLook() {
+  const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
+  const side = s && s.turn % 180 !== 0;
+  // at most about 1.2 million pixels, never more than the video's own
+  const k = Math.min(devicePixelRatio || 1, Math.sqrt(1.2e6 / Math.max(1, W * H)), (vid.videoWidth || W) / Math.max(1, W));
+  const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
+  const G = hasOps(ops) && vid.readyState >= 2 && W ? glFor(vcv) : null;
+  vcv.hidden = !G;
+  if (!G || (!vDirty && vid.currentTime === vLast)) return;
+  vDirty = false; vLast = vid.currentTime;
+  glLook(G, vid, w, h, ops);
+}
+vid.addEventListener('seeked', () => { vDirty = true; });
+vid.addEventListener('loadeddata', () => { vDirty = true; });
 
 /* the Look panel (in place of the controls, so the picture stays in view) */
 const LK = { ch: 'm', thumb: '', drag: null, last: null };

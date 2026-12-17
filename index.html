@@ -154,6 +154,7 @@ h3:first-child{margin-top:0}
     <button class="pri" id="addBtn2">Add clips</button>
   </div>
   <p class="note" id="storeNote"></p>
+  <p class="note" id="verNote"></p>
 </div></section>
 
 <section id="galleryView" class="view" hidden>
@@ -241,6 +242,7 @@ h3:first-child{margin-top:0}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const APP_VERSION = '2026-12-17b';
 const COMMON_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120, 240];
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
@@ -421,7 +423,7 @@ $('picker').onchange = async e => {
     }
   } finally { importing = false; }
   impShow(n ? (n === 1 ? 'Clip added' : n + ' clips added') : 'Nothing added', 1, '');
-  setTimeout(impHide, 1500);
+  clearTimeout(waitTimer); waitTimer = setTimeout(() => { if (!importing) impHide(); }, 1500);
   if (failed.length) toast((failed.length > 1 ? failed.length + ' files could not be opened. ' : 'Could not open ') + failed[0], 9000);
   if (clips.some(c => c.unsaved)) toast('Phone storage is full: some clips will be gone next time');
   if (n === 1 && files.length === 1) openClip(clips[0]);
@@ -443,21 +445,24 @@ async function findMoov(file) {
   }
   return null;
 }
-const ENTRIES = ['avc1', 'avc3', 'hvc1', 'hev1', 'dvh1', 'dvhe', 'mp4v', 'av01', 'vp09', 'apcn', 'apch', 'apcs', 'ap4h', 'jpeg'];
 async function inspect(file) {
   try {
     const m = await findMoov(file);
-    if (!m || m.size > 80e6) return { codecs: [] };
-    const u = await rd(file, m.pos, m.pos + m.size);
+    if (!m) return { codecs: [], why: 'could not find the video index in the file' };
+    if (m.size > 80e6) return { codecs: [] };
+    const u = await rd(file, m.pos, m.pos + m.size), dv = new DataView(u.buffer);
     const hits = [];
-    for (let i = 4; i < u.length - 12; i++) {
-      // a sample entry: [size][fourcc][6 zero bytes][data ref index]
-      if (u[i + 4] || u[i + 5] || u[i + 6] || u[i + 7] || u[i + 8] || u[i + 9]) continue;
-      const t = fourcc(u, i);
-      if (ENTRIES.includes(t)) hits.push({ i, t });
+    // every 'stsd' box lists the track's sample entries: [size][fourcc]...
+    for (let j = 4; j < u.length - 16; j++) {
+      if (u[j] !== 115 || fourcc(u, j) !== 'stsd') continue;
+      const count = dv.getUint32(j + 8); let q = j + 12;
+      for (let k = 0; k < count && k < 8 && q + 8 <= u.length; k++) {
+        const size = dv.getUint32(q); hits.push({ i: q + 4, t: fourcc(u, q + 4) });
+        if (size < 8) break; q += size;
+      }
     }
     return { m, u, codecs: [...new Set(hits.map(h => h.t))], hits };
-  } catch { return { codecs: [] }; }
+  } catch (e) { return { codecs: [], why: 'could not read the file (' + (e && e.message) + ')' }; }
 }
 function retagged(file, info) {
   const fix = { hev1: 'hvc1', dvhe: 'dvh1' };
@@ -467,7 +472,7 @@ function retagged(file, info) {
   for (const h of todo) { const t = fix[h.t]; for (let k = 0; k < 4; k++) u[h.i + k] = t.charCodeAt(k); }
   return new Blob([file.slice(0, info.m.pos), u, file.slice(info.m.pos + info.m.size)], { type: 'video/mp4' });
 }
-const CODEC_NAMES = { avc1: 'H.264', avc3: 'H.264', hvc1: 'HEVC', hev1: 'HEVC (hev1)', dvh1: 'Dolby Vision', dvhe: 'Dolby Vision', mp4v: 'MPEG-4 Part 2', av01: 'AV1', vp09: 'VP9', apcn: 'ProRes', apch: 'ProRes', apcs: 'ProRes', ap4h: 'ProRes 4444', jpeg: 'Motion JPEG' };
+const CODEC_NAMES = { mp4a: 'AAC audio', 'ac-3': 'AC-3 audio', 'ec-3': 'E-AC-3 audio', lpcm: 'PCM audio', sowt: 'PCM audio', twos: 'PCM audio', '.mp3': 'MP3 audio', avc1: 'H.264', avc3: 'H.264', hvc1: 'HEVC', hev1: 'HEVC (hev1)', dvh1: 'Dolby Vision', dvhe: 'Dolby Vision', mp4v: 'MPEG-4 Part 2', av01: 'AV1', vp09: 'VP9', apcn: 'ProRes', apch: 'ProRes', apcs: 'ProRes', ap4h: 'ProRes 4444', jpeg: 'Motion JPEG' };
 
 // open the file, trying the fixes iOS may need; returns a loaded helper video and sets c.url / c.file
 async function openPlayable(c) {
@@ -485,8 +490,9 @@ async function openPlayable(c) {
     catch (e) { URL.revokeObjectURL(url); lastErr = e; if (/too long/.test(e.message)) break; }
   }
   info = info || await inspect(f);
-  const names = info.codecs.filter(t => t !== 'mp4a').map(t => CODEC_NAMES[t] || t);
-  throw new Error((lastErr ? lastErr.message : 'the video would not load') + (names.length ? ' (video codec: ' + names.join(', ') + ')' : ''));
+  const names = info.codecs.map(t => CODEC_NAMES[t] || t);
+  const detail = names.length ? 'tracks: ' + names.join(', ') : (info.why || 'no tracks found');
+  throw new Error((lastErr ? lastErr.message : 'the video would not load') + ` (${detail}; ${f.type || 'no type'}, ${mb(f.size)}; app ${APP_VERSION})`);
 }
 
 // read duration, size and a thumbnail
@@ -1127,8 +1133,13 @@ $('saveVidBtn').addEventListener('click', () => { $('expGo').onclick = expGoMake
   } catch {}
   if (!db) $('storeNote').textContent = 'This browser is not letting the app keep clips, so they will be gone when you close it. Stars and settings still try to save.';
   renderClips();
+  $('verNote').textContent = 'Version ' + APP_VERSION;
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !location.hostname.endsWith('claude.ai') && !location.hostname.endsWith('claudeusercontent.com')) {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
+    // a new version took over: reload once so the screen shows it
+    let reloaded = false;
+    const had = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !importing && (!cur || vid.paused)) { reloaded = true; location.reload(); } });
   }
   try { navigator.storage?.persist?.(); } catch {}
 })();

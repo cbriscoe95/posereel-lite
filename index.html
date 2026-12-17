@@ -242,7 +242,7 @@ h3:first-child{margin-top:0}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-17b';
+const APP_VERSION = '2026-12-17c';
 const COMMON_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120, 240];
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
@@ -433,14 +433,17 @@ $('picker').onchange = async e => {
    HEVC tagged 'hev1' (Apple only plays the 'hvc1' tag; the picture data is the same). */
 const rd = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
 const fourcc = (u, i) => String.fromCharCode(u[i], u[i + 1], u[i + 2], u[i + 3]);
+const boxLog = [];
 async function findMoov(file) {
-  let pos = 0; const n = file.size;
-  for (let k = 0; k < 64 && pos + 8 <= n; k++) {
+  let pos = 0; const n = file.size; boxLog.length = 0;
+  for (let k = 0; k < 4000 && pos + 8 <= n; k++) {
     const h = await rd(file, pos, pos + 16), dv = new DataView(h.buffer);
     let size = dv.getUint32(0); const type = fourcc(h, 4);
     if (size === 1) size = Number(dv.getBigUint64(8)); else if (size === 0) size = n - pos;
+    if (boxLog.length < 8 && !boxLog.includes(type)) boxLog.push(/^[\x20-\x7e]{4}$/.test(type) ? type : 'bytes ' + [...h.slice(0, 8)].map(x => x.toString(16).padStart(2, '0')).join(''));
     if (size < 8) return null;
     if (type === 'moov') return { pos, size };
+    if (pos + size > n) boxLog.push(type + ' cut short');
     pos += size;
   }
   return null;
@@ -448,7 +451,7 @@ async function findMoov(file) {
 async function inspect(file) {
   try {
     const m = await findMoov(file);
-    if (!m) return { codecs: [], why: 'could not find the video index in the file' };
+    if (!m) return { codecs: [], why: 'no video index; file holds: ' + (boxLog.join(', ') || 'nothing') };
     if (m.size > 80e6) return { codecs: [] };
     const u = await rd(file, m.pos, m.pos + m.size), dv = new DataView(u.buffer);
     const hits = [];

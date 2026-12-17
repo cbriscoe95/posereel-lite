@@ -414,7 +414,7 @@ $('picker').onchange = async e => {
       renderClips();
       if (db) {
         impShow(head, at(0.5), `Saving to phone storage (${mb(f.size)})…`);
-        try { await put('clips', { id, name: c.name, file: f, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps }); }
+        try { await put('clips', { id, name: c.name, file: c.file, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps }); }
         catch { c.unsaved = true; }
       }
       impShow(head, at(1), 'Done');
@@ -427,10 +427,71 @@ $('picker').onchange = async e => {
   if (n === 1 && files.length === 1) openClip(clips[0]);
 };
 
+/* MP4/MOV inspection: find the codec, and fix the one common case iOS refuses:
+   HEVC tagged 'hev1' (Apple only plays the 'hvc1' tag; the picture data is the same). */
+const rd = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
+const fourcc = (u, i) => String.fromCharCode(u[i], u[i + 1], u[i + 2], u[i + 3]);
+async function findMoov(file) {
+  let pos = 0; const n = file.size;
+  for (let k = 0; k < 64 && pos + 8 <= n; k++) {
+    const h = await rd(file, pos, pos + 16), dv = new DataView(h.buffer);
+    let size = dv.getUint32(0); const type = fourcc(h, 4);
+    if (size === 1) size = Number(dv.getBigUint64(8)); else if (size === 0) size = n - pos;
+    if (size < 8) return null;
+    if (type === 'moov') return { pos, size };
+    pos += size;
+  }
+  return null;
+}
+const ENTRIES = ['avc1', 'avc3', 'hvc1', 'hev1', 'dvh1', 'dvhe', 'mp4v', 'av01', 'vp09', 'apcn', 'apch', 'apcs', 'ap4h', 'jpeg'];
+async function inspect(file) {
+  try {
+    const m = await findMoov(file);
+    if (!m || m.size > 80e6) return { codecs: [] };
+    const u = await rd(file, m.pos, m.pos + m.size);
+    const hits = [];
+    for (let i = 4; i < u.length - 12; i++) {
+      // a sample entry: [size][fourcc][6 zero bytes][data ref index]
+      if (u[i + 4] || u[i + 5] || u[i + 6] || u[i + 7] || u[i + 8] || u[i + 9]) continue;
+      const t = fourcc(u, i);
+      if (ENTRIES.includes(t)) hits.push({ i, t });
+    }
+    return { m, u, codecs: [...new Set(hits.map(h => h.t))], hits };
+  } catch { return { codecs: [] }; }
+}
+function retagged(file, info) {
+  const fix = { hev1: 'hvc1', dvhe: 'dvh1' };
+  const todo = info.hits.filter(h => fix[h.t]);
+  if (!todo.length) return null;
+  const u = info.u.slice();
+  for (const h of todo) { const t = fix[h.t]; for (let k = 0; k < 4; k++) u[h.i + k] = t.charCodeAt(k); }
+  return new Blob([file.slice(0, info.m.pos), u, file.slice(info.m.pos + info.m.size)], { type: 'video/mp4' });
+}
+const CODEC_NAMES = { avc1: 'H.264', avc3: 'H.264', hvc1: 'HEVC', hev1: 'HEVC (hev1)', dvh1: 'Dolby Vision', dvhe: 'Dolby Vision', mp4v: 'MPEG-4 Part 2', av01: 'AV1', vp09: 'VP9', apcn: 'ProRes', apch: 'ProRes', apcs: 'ProRes', ap4h: 'ProRes 4444', jpeg: 'Motion JPEG' };
+
+// open the file, trying the fixes iOS may need; returns a loaded helper video and sets c.url / c.file
+async function openPlayable(c) {
+  const f = c.file;
+  const tries = [() => f, () => new Blob([f], { type: 'video/mp4' }), () => new Blob([f], { type: 'video/quicktime' })];
+  let info = null, lastErr = null;
+  for (let k = 0; k < tries.length + 1; k++) {
+    let blob;
+    if (k < tries.length) blob = tries[k]();
+    else { info = info || await inspect(f); blob = info.hits ? retagged(f, info) : null; if (!blob) break; }
+    if (k === 1 && f.type === 'video/mp4') continue;
+    if (k === 2 && f.type === 'video/quicktime') continue;
+    const url = URL.createObjectURL(blob);
+    try { const v = await helperVideo(url); c.url = url; c.file = blob; return v; }
+    catch (e) { URL.revokeObjectURL(url); lastErr = e; if (/too long/.test(e.message)) break; }
+  }
+  info = info || await inspect(f);
+  const names = info.codecs.filter(t => t !== 'mp4a').map(t => CODEC_NAMES[t] || t);
+  throw new Error((lastErr ? lastErr.message : 'the video would not load') + (names.length ? ' (video codec: ' + names.join(', ') + ')' : ''));
+}
+
 // read duration, size and a thumbnail
 async function probe(c) {
-  const url = c.url || (c.url = URL.createObjectURL(c.file));
-  const v = await helperVideo(url);
+  const v = await openPlayable(c);
   try {
     c.dur = v.duration; c.w = v.videoWidth; c.h = v.videoHeight;
     if (!c.w || !c.h) throw new Error('no picture found in the file');

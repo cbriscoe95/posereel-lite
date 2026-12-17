@@ -1,7 +1,8 @@
 # PoseReel Lite
 
 A phone web app for watching posing and fitness clips: slow-mo, A–B loop, exact frame stepping,
-starred frames gallery, and saving stills or slowed-down videos.
+a resizable frame gallery that stays on the player's frame, the desktop app's Adjust and Curves
+looks (presets and a curve editor), and saving stills or slowed-down videos with the look.
 
 Everything runs in your browser. Videos are read straight from your phone and kept in the
 browser's own storage on that phone. Nothing is uploaded anywhere: this site only serves the app's code.

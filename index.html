@@ -242,7 +242,7 @@ h3:first-child{margin-top:0}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-17c';
+const APP_VERSION = '2026-12-17d';
 const COMMON_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120, 240];
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
@@ -429,8 +429,7 @@ $('picker').onchange = async e => {
   if (n === 1 && files.length === 1) openClip(clips[0]);
 };
 
-/* MP4/MOV inspection: find the codec, and fix the one common case iOS refuses:
-   HEVC tagged 'hev1' (Apple only plays the 'hvc1' tag; the picture data is the same). */
+/* MP4/MOV inspection, only to explain why a clip would not open */
 const rd = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
 const fourcc = (u, i) => String.fromCharCode(u[i], u[i + 1], u[i + 2], u[i + 3]);
 const boxLog = [];
@@ -464,38 +463,23 @@ async function inspect(file) {
         if (size < 8) break; q += size;
       }
     }
-    return { m, u, codecs: [...new Set(hits.map(h => h.t))], hits };
+    return { codecs: [...new Set(hits.map(h => h.t))] };
   } catch (e) { return { codecs: [], why: 'could not read the file (' + (e && e.message) + ')' }; }
-}
-function retagged(file, info) {
-  const fix = { hev1: 'hvc1', dvhe: 'dvh1' };
-  const todo = info.hits.filter(h => fix[h.t]);
-  if (!todo.length) return null;
-  const u = info.u.slice();
-  for (const h of todo) { const t = fix[h.t]; for (let k = 0; k < 4; k++) u[h.i + k] = t.charCodeAt(k); }
-  return new Blob([file.slice(0, info.m.pos), u, file.slice(info.m.pos + info.m.size)], { type: 'video/mp4' });
 }
 const CODEC_NAMES = { mp4a: 'AAC audio', 'ac-3': 'AC-3 audio', 'ec-3': 'E-AC-3 audio', lpcm: 'PCM audio', sowt: 'PCM audio', twos: 'PCM audio', '.mp3': 'MP3 audio', avc1: 'H.264', avc3: 'H.264', hvc1: 'HEVC', hev1: 'HEVC (hev1)', dvh1: 'Dolby Vision', dvhe: 'Dolby Vision', mp4v: 'MPEG-4 Part 2', av01: 'AV1', vp09: 'VP9', apcn: 'ProRes', apch: 'ProRes', apcs: 'ProRes', ap4h: 'ProRes 4444', jpeg: 'Motion JPEG' };
 
-// open the file, trying the fixes iOS may need; returns a loaded helper video and sets c.url / c.file
+// open the clip; if iOS refuses it, say what is inside the file
 async function openPlayable(c) {
   const f = c.file;
-  const tries = [() => f, () => new Blob([f], { type: 'video/mp4' }), () => new Blob([f], { type: 'video/quicktime' })];
-  let info = null, lastErr = null;
-  for (let k = 0; k < tries.length + 1; k++) {
-    let blob;
-    if (k < tries.length) blob = tries[k]();
-    else { info = info || await inspect(f); blob = info.hits ? retagged(f, info) : null; if (!blob) break; }
-    if (k === 1 && f.type === 'video/mp4') continue;
-    if (k === 2 && f.type === 'video/quicktime') continue;
-    const url = URL.createObjectURL(blob);
-    try { const v = await helperVideo(url); c.url = url; c.file = blob; return v; }
-    catch (e) { URL.revokeObjectURL(url); lastErr = e; if (/too long/.test(e.message)) break; }
+  const url = URL.createObjectURL(f);
+  try { const v = await helperVideo(url); c.url = url; return v; }
+  catch (e) {
+    URL.revokeObjectURL(url);
+    const info = await inspect(f);
+    const names = info.codecs.map(t => CODEC_NAMES[t] || t);
+    const detail = names.length ? 'tracks: ' + names.join(', ') : (info.why || 'no tracks found');
+    throw new Error(e.message + ` (${detail}; ${f.type || 'no type'}, ${mb(f.size)}; app ${APP_VERSION})`);
   }
-  info = info || await inspect(f);
-  const names = info.codecs.map(t => CODEC_NAMES[t] || t);
-  const detail = names.length ? 'tracks: ' + names.join(', ') : (info.why || 'no tracks found');
-  throw new Error((lastErr ? lastErr.message : 'the video would not load') + ` (${detail}; ${f.type || 'no type'}, ${mb(f.size)}; app ${APP_VERSION})`);
 }
 
 // read duration, size and a thumbnail

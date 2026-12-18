@@ -81,14 +81,16 @@ h3:first-child{margin-top:0}
 #stage{flex:1;position:relative;overflow:hidden;touch-action:none;background:#000}
 #vid,#vcv{position:absolute;left:50%;top:50%;transform-origin:50% 50%;background:#000}
 #vcv{pointer-events:none}
-.edge{position:absolute;top:0;bottom:0;width:26%;display:flex;align-items:center;justify-content:center;opacity:0;transition:opacity .15s;pointer-events:none;color:#fff}
-.edge.l{left:0;background:linear-gradient(90deg,rgba(255,255,255,.12),transparent)}
-.edge.r{right:0;background:linear-gradient(270deg,rgba(255,255,255,.12),transparent)}
-.edge.flash{opacity:1}
 #hud{position:absolute;bottom:10px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.65);padding:4px 10px;border-radius:10px;font-size:13px;font-variant-numeric:tabular-nums;pointer-events:none;white-space:nowrap}
 #hud .s{color:var(--acc);font-weight:600}
-#bigplay{position:absolute;inset:0;margin:auto;width:76px;height:76px;border-radius:38px;background:rgba(0,0,0,.5);border:0;pointer-events:none}
-#bigplay svg{width:34px;height:34px;fill:#fff;stroke:none}
+/* the slim strip: stepping, play and show, floating over the bottom of the picture */
+.strip{position:absolute;z-index:3;left:50%;bottom:calc(var(--sb) + 8px);transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:2px;border-radius:24px;background:rgba(18,20,24,.75)}
+.strip button{width:44px;height:44px;padding:0;border:0;border-radius:22px;background:transparent;color:#fff}
+.strip span{min-width:44px;white-space:nowrap;text-align:center;font-size:12px;color:#c4c9d1;font-variant-numeric:tabular-nums}
+svg.fillo{fill:currentColor;stroke:none}
+#viewer:not(.mini) #mini,#lb:not(.mini) #lbShow,.mini .vtop,.mini #dock,.mini #lookPanel,.mini #hud{display:none!important}
+.mini .fit{bottom:calc(var(--sb) + 60px)}
+#lb .fit{bottom:calc(var(--sb) + 60px)}
 .panel{background:var(--p1);border-top:1px solid var(--line);padding:8px calc(var(--sr) + 12px) calc(var(--sb) + 10px) calc(var(--sl) + 12px);display:flex;flex-direction:column;gap:10px}
 .bar{position:relative;height:36px;touch-action:none;margin:0 6px}
 .bar .track{position:absolute;left:0;right:0;top:15px;height:6px;border-radius:3px;background:var(--line)}
@@ -153,7 +155,8 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 #gScroll{padding-left:calc(var(--sl) + 4px);padding-right:calc(var(--sr) + 4px);touch-action:pan-y}
 .fgrid{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:3px}
 .fgrid button{padding:0;min-height:0;min-width:0;border:0;border-radius:6px;overflow:hidden;position:relative;display:block;background:#000}
-.fgrid img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;filter:var(--look,none)}
+.fgrid img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;filter:var(--look,none);transform:rotate(var(--turn,0deg))}
+.fgrid.side img{transform:rotate(var(--turn)) scale(1.334)}
 .fgrid img:not([src]){visibility:hidden}
 .fgrid button span{position:absolute;bottom:3px;right:3px;font-size:11px;background:rgba(0,0,0,.65);padding:0 4px;border-radius:4px}
 .fgrid.tiny button span{font-size:9px}
@@ -178,7 +181,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
   .transport .big{width:50px;height:50px}.transport .play{width:58px;height:58px}
   .tools{flex-wrap:wrap}.tools button{flex:1 1 30%}
 }
-@media (prefers-reduced-motion:reduce){.edge,.prog i{transition:none}.prog.busy{animation:none}}
+@media (prefers-reduced-motion:reduce){.prog i{transition:none}.prog.busy{animation:none}}
 </style>
 </head>
 <body>
@@ -239,14 +242,19 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <button class="round" id="backBtn" aria-label="Back to clips"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
     <div class="vt"><div class="name" id="vName"></div><div class="meta" id="vMeta"></div></div>
     <button class="round" id="soundBtn" aria-label="Sound off"><svg class="i" viewBox="0 0 24 24" id="soundIco"></svg></button>
+    <button class="round" id="hideBtn" aria-label="Hide the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
   </div>
   <div id="stage">
     <div class="zoomer" id="vZoom"><video id="vid" playsinline muted preload="auto"></video><canvas id="vcv" hidden></canvas></div>
     <button id="fitBtn" class="fit" hidden>Fit</button>
-    <div class="edge l"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></div>
-    <div class="edge r"><svg class="i" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>
     <div id="hud"></div>
-    <div id="bigplay" hidden><svg viewBox="0 0 24 24" style="margin:21px"><path d="M7 4l13 8-13 8z"/></svg></div>
+  </div>
+  <div class="strip" id="mini">
+    <button id="mPrev" aria-label="Previous frame"><svg class="i" viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6z"/></svg></button>
+    <button id="mPlay" aria-label="Play"><svg class="i fillo" viewBox="0 0 24 24" id="mPlayIco"><path d="M7 4l13 8-13 8z"/></svg></button>
+    <button id="mNext" aria-label="Next frame"><svg class="i" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z"/></svg></button>
+    <span id="mFrame"></span>
+    <button id="mShow" aria-label="Show the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   </div>
   <div class="panel" id="dock">
     <div class="bar" id="bar"><div class="track"></div><div class="range" id="rng"></div><div class="fill" id="fill"></div><div id="marks"></div><div class="knob" id="knob"></div></div>
@@ -301,12 +309,17 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 
 <div id="lb" hidden>
   <div class="vtop"><button class="round" id="lbClose" aria-label="Close"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button><span class="name vt" id="lbName"></span>
-    <button id="lbStar" aria-label="Star">★</button><button id="lbSave">Save</button><button id="lbOpen">Play here</button></div>
+    <button id="lbStar" aria-label="Star">★</button><button id="lbSave">Save</button><button id="lbOpen">Play here</button>
+    <button class="round" id="lbHide" aria-label="Hide the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button></div>
   <div class="img" id="lbStage">
     <div class="zoomer" id="lbZoom"><canvas id="lbCv"></canvas></div>
-    <div class="edge l"><svg class="i" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></div>
-    <div class="edge r"><svg class="i" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>
     <button id="lbFit" class="fit" hidden>Fit</button>
+  </div>
+  <div class="strip">
+    <button id="lbPrev" aria-label="Previous frame"><svg class="i" viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6z"/></svg></button>
+    <span id="lbFrame"></span>
+    <button id="lbNext" aria-label="Next frame"><svg class="i" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z"/></svg></button>
+    <button id="lbShow" aria-label="Show the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   </div>
 </div>
 <div id="toast" hidden></div>
@@ -314,20 +327,21 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-17f';
-const COMMON_FPS = [23.976, 24, 25, 29.97, 30, 48, 50, 59.94, 60, 90, 100, 119.88, 120, 240];
+const APP_VERSION = '2026-12-17g';
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
 function idb() {
   return new Promise(res => {
     try {
-      const r = indexedDB.open('posereel-lite', 1);
-      r.onupgradeneeded = () => {
+      const r = indexedDB.open('posereel-lite', 2);
+      r.onupgradeneeded = e => {
         const d = r.result;
-        d.createObjectStore('clips', { keyPath: 'id' });
-        const f = d.createObjectStore('frames', { keyPath: 'id' });
-        f.createIndex('clip', 'clip');
+        if (e.oldVersion < 1) {
+          d.createObjectStore('clips', { keyPath: 'id' });
+          d.createObjectStore('frames', { keyPath: 'id' }).createIndex('clip', 'clip');
+        }
+        d.createObjectStore('fcache', { keyPath: 'id' }).createIndex('clip', 'clip'); // decoded frames (exact stepping)
       };
       r.onsuccess = () => res(r.result);
       r.onerror = () => res(null);
@@ -380,7 +394,7 @@ document.addEventListener('touchend', e => {
 }, { passive: false });
 document.addEventListener('dblclick', e => e.preventDefault(), { passive: false });
 
-/* ---------- hidden helper videos (thumbnails, frame rate, gallery, video saving).
+/* ---------- hidden helper videos (opening a clip, its thumbnail, video saving).
    iOS only loads and decodes a video that is in the page, and often only once it has played,
    so each helper sits in a tiny invisible box and is played for a moment if it stalls. ---------- */
 const holder = document.createElement('div');
@@ -482,8 +496,8 @@ $('picker').onchange = async e => {
       const c = { id, name: f.name, file: f, size: f.size, added: Date.now() };
       impShow(head, at(0.05), `Reading the video (${mb(f.size)})…`);
       try { await probe(c); } catch (err) { failed.push(f.name + ': ' + (err && err.message || 'unknown problem')); if (c.url) URL.revokeObjectURL(c.url); continue; }
-      impShow(head, at(0.3), 'Finding the frame rate…');
-      c.fps = await measureFps(c.url);
+      impShow(head, at(0.3), 'Reading the frame index…');
+      try { c.ix = await readIndex(f); c.fps = c.ix.fps; } catch {}
       clips.unshift(c); n++;
       renderClips();
       if (db) {
@@ -501,7 +515,7 @@ $('picker').onchange = async e => {
   if (n === 1 && files.length === 1) openClip(clips[0]);
 };
 
-/* MP4/MOV inspection, only to explain why a clip would not open */
+/* MP4/MOV boxes: finding the index (exact frames, below), and saying why a clip would not open */
 const rd = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
 const fourcc = (u, i) => String.fromCharCode(u[i], u[i + 1], u[i + 2], u[i + 3]);
 const boxLog = [];
@@ -587,7 +601,9 @@ $('clipGrid').onclick = async e => {
     const c = clips[+d.dataset.del];
     if (d.dataset.armed !== '1') { d.dataset.armed = '1'; d.textContent = 'Remove?'; d.style.minWidth = '84px'; setTimeout(() => { if (d.isConnected) { d.dataset.armed = ''; d.textContent = '×'; d.style.minWidth = ''; } }, 2500); return; }
     clips.splice(clips.indexOf(c), 1);
+    if (eng && eng.c === c) engClose();
     await del('clips', c.id).catch(() => {});
+    await cacheDrop(c.id);
     renderClips(); return;
   }
   const t = e.target.closest('.tile');
@@ -647,14 +663,244 @@ function makeZoom(el, target, fitBtn) {
   return z;
 }
 
+/* ---------- exact frames: the clip's own index (MP4/MOV) and the phone's video decoder (WebCodecs) ----------
+   Frame n is the n-th picture in display order as the file lists it, so stepping never lands a frame off.
+   The whole clip is decoded in the background, start to finish (from where you jump to, if that part isn't
+   done yet, then the gaps), and each frame is kept as a screen-size JPEG. A frame wanted before then, or at
+   full size for zooming in, is decoded on the spot. */
+const avcCodec = (t, d) => t + '.' + [d[1], d[2], d[3]].map(x => x.toString(16).padStart(2, '0')).join('');
+function hevcCodec(t, d) {
+  const sp = d[1] >> 6, tier = (d[1] >> 5) & 1, prof = d[1] & 31, lvl = d[12];
+  let compat = ((d[2] << 24) | (d[3] << 16) | (d[4] << 8) | d[5]) >>> 0, rev = 0;
+  for (let i = 0; i < 32; i++) { rev = (rev << 1) | (compat & 1); compat >>>= 1; }
+  const cons = [...d.slice(6, 12)]; while (cons.length && !cons[cons.length - 1]) cons.pop();
+  return [t, ['', 'A', 'B', 'C'][sp] + prof, (rev >>> 0).toString(16), (tier ? 'H' : 'L') + lvl, ...cons.map(x => x.toString(16))].join('.');
+}
+/** The video track's samples (file offset, size, key frame, timestamps) and its frames in display order. */
+async function readIndex(file) {
+  const m = await findMoov(file);
+  if (!m) throw new Error('no video index in the file');
+  const u = await rd(file, m.pos, m.pos + m.size), dv = new DataView(u.buffer);
+  const kids = (a, b) => {
+    const out = [];
+    for (let p = a; p + 8 <= b;) {
+      let sz = dv.getUint32(p), h = 8;
+      if (sz === 1) { sz = Number(dv.getBigUint64(p + 8)); h = 16; } else if (sz === 0) sz = b - p;
+      if (sz < 8) break;
+      out.push([fourcc(u, p + 4), p + h, Math.min(b, p + sz)]); p += sz;
+    }
+    return out;
+  };
+  const find = (l, t) => l && l.find(k => k[0] === t), under = (b, t) => b && find(kids(b[1], b[2]), t);
+  for (const trak of kids(8, u.length).filter(k => k[0] === 'trak')) {
+    const mdia = under(trak, 'mdia'), hdlr = under(mdia, 'hdlr');
+    if (!hdlr || fourcc(u, hdlr[1] + 8) !== 'vide') continue;
+    // the track's turn (iPhones record upright clips sideways and say so here), as the video element shows it
+    const tkhd = under(trak, 'tkhd'), mx = tkhd[1] + (u[tkhd[1]] === 1 ? 52 : 40);
+    const rot = (Math.round(Math.atan2(dv.getInt32(mx + 4), dv.getInt32(mx)) * 2 / Math.PI) * 90 + 360) % 360;
+    const mdhd = under(mdia, 'mdhd'), scale = dv.getUint32(mdhd[1] + (u[mdhd[1]] === 1 ? 20 : 12));
+    const st = kids(...under(under(mdia, 'minf'), 'stbl').slice(1)), box = t => find(st, t);
+    const table = t => { const b = box(t); return b ? [b[1] + 8, dv.getUint32(b[1] + 4)] : null; };
+    const sd = box('stsd'), e0 = sd[1] + 8, kind = fourcc(u, e0 + 4);
+    const ve = kids(e0 + 86, e0 + dv.getUint32(e0)), cfg = find(ve, 'avcC') || find(ve, 'hvcC');
+    if (!cfg) throw new Error('frame-exact stepping needs H.264 or HEVC (this is ' + kind + ')');
+    const desc = u.slice(cfg[1], cfg[2]);
+    const stsz = box('stsz'), fixed = dv.getUint32(stsz[1] + 4), n = dv.getUint32(stsz[1] + 8);
+    const size = new Uint32Array(n);
+    for (let i = 0; i < n; i++) size[i] = fixed || dv.getUint32(stsz[1] + 12 + i * 4);
+    const pts = new Float64Array(n);
+    { const [p, c] = table('stts'); let i = 0, t = 0; for (let k = 0; k < c; k++) for (let j = 0, cnt = dv.getUint32(p + k * 8), d = dv.getUint32(p + k * 8 + 4); j < cnt && i < n; j++) { pts[i++] = t; t += d; } }
+    const ct = table('ctts');
+    if (ct) { const [p, c] = ct; let i = 0; for (let k = 0; k < c; k++) for (let j = 0, cnt = dv.getUint32(p + k * 8), o = dv.getInt32(p + k * 8 + 4); j < cnt && i < n; j++) pts[i++] += o; }
+    const key = new Uint8Array(n), ss = table('stss');
+    if (ss) for (let k = 0; k < ss[1]; k++) key[dv.getUint32(ss[0] + k * 4) - 1] = 1; else key.fill(1);
+    const off = new Float64Array(n);
+    {
+      const co = box('stco') || box('co64'), big = co[0] === 'co64', chunks = dv.getUint32(co[1] + 4);
+      const chunk = k => big ? Number(dv.getBigUint64(co[1] + 8 + k * 8)) : dv.getUint32(co[1] + 8 + k * 4);
+      const [p, c] = table('stsc'); let i = 0;
+      for (let k = 0; k < c; k++) {
+        const first = dv.getUint32(p + k * 12) - 1, per = dv.getUint32(p + k * 12 + 4), last = k + 1 < c ? dv.getUint32(p + k * 12 + 12) - 1 : chunks;
+        for (let ch = first; ch < last && i < n; ch++) { let o = chunk(ch); for (let j = 0; j < per && i < n; j++) { off[i] = o; o += size[i++]; } }
+      }
+    }
+    // the edit list says where showing starts (frames before it only help decoding)
+    let start = 0;
+    const elst = under(under(trak, 'edts'), 'elst');
+    if (elst) {
+      const v = u[elst[1]], c = dv.getUint32(elst[1] + 4);
+      for (let k = 0, p = elst[1] + 8; k < c; k++, p += v ? 20 : 12) { const mt = v ? Number(dv.getBigInt64(p + 8)) : dv.getInt32(p + 4); if (mt >= 0) { start = mt; break; } }
+    }
+    const order = [...Array(n).keys()].filter(i => pts[i] >= start).sort((a, b) => pts[a] - pts[b]);
+    const times = Float64Array.from(order, i => (pts[i] - start) / scale);
+    const gaps = [...times.slice(1)].map((t, i) => t - times[i]).sort((a, b) => a - b);
+    const fps = gaps.length ? 1 / gaps[gaps.length >> 1] : 30;
+    return { codec: (cfg[0] === 'avcC' ? avcCodec : hevcCodec)(kind, desc), desc, w: dv.getUint16(e0 + 32), h: dv.getUint16(e0 + 34), rot, scale, pts, size, key, off, order, times, fps, count: order.length };
+  }
+  throw new Error('no video track in the file');
+}
+
+/* the frame store: screen-size JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all */
+const CACHE_MAX = 1.5e9, CACHE_SIDE = 1280;
+let cacheUse = lsGet('cacheUse', {}); // clip id: {bytes, used}
+function cacheCount(id, bytes) { const u = cacheUse[id] ||= { bytes: 0, used: 0 }; u.bytes += bytes; u.used = Date.now(); clearTimeout(cacheCount.h); cacheCount.h = setTimeout(() => lsSet('cacheUse', cacheUse), 2000); }
+function cacheDrop(id) {
+  delete cacheUse[id]; lsSet('cacheUse', cacheUse);
+  return tx('fcache', 'readwrite', s => { s.index('clip').openKeyCursor(IDBKeyRange.only(id)).onsuccess = e => { const k = e.target.result; if (k) { s.delete(k.primaryKey); k.continue(); } }; }).catch(() => {});
+}
+// make room by clearing the clips not opened for longest (never the one open)
+async function cacheRoom(keep) {
+  let total = Object.values(cacheUse).reduce((a, u) => a + u.bytes, 0);
+  for (const [id, u] of Object.entries(cacheUse).sort((a, b) => a[1].used - b[1].used)) {
+    if (total < CACHE_MAX) break;
+    if (id === keep) continue;
+    total -= u.bytes; await cacheDrop(id);
+  }
+  return total < CACHE_MAX;
+}
+
+let eng = null; // the decoder for the clip being viewed (player or gallery)
+function engineFor(c) {
+  if (eng && eng.c === c) return eng;
+  if (eng) eng.close();
+  const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), mem: new Map(), busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
+  E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); };
+  E.ready = (async () => {
+    const ix = c.ix ||= await readIndex(c.file);
+    const sup = window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
+    if (!sup || !sup.supported) throw new Error('this phone cannot decode ' + ix.codec + ' frame by frame');
+    E.ix = ix;
+    // GOPs: from each key frame to the next, in decode order
+    const K = []; ix.key.forEach((k, i) => k && K.push(i));
+    if (!ix.key[0]) K.unshift(0);
+    const gopOfSample = new Uint32Array(ix.pts.length);
+    K.forEach((a, g) => gopOfSample.fill(g, a, K[g + 1] ?? ix.pts.length));
+    E.gops = K.map((a, g) => ({ a, b: K[g + 1] ?? ix.pts.length, frames: [] }));
+    E.gopOf = Uint32Array.from(ix.order, s => gopOfSample[s]);
+    ix.order.forEach((s, n) => { E.gops[E.gopOf[n]].frames.push(n); E.byTs.set(Math.round(ix.pts[s] * 1e6 / ix.scale), n); });
+    const k = Math.min(1, CACHE_SIDE / Math.max(ix.w, ix.h)), side = ix.rot % 180 !== 0;
+    E.sw = Math.round((side ? ix.h : ix.w) * k); E.sh = Math.round((side ? ix.w : ix.h) * k);
+    E.have = new Uint8Array(ix.count);
+    const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
+    for (const id of keys) { const n = +String(id).split('#').pop(); if (n < ix.count && !E.have[n]) { E.have[n] = 1; E.done++; } }
+    E.dec = new VideoDecoder({ output: f => out(E, f), error: e => { E.err = e; giveUp(E); } });
+    E.dec.configure({ codec: ix.codec, description: ix.desc, optimizeForLatency: true });
+    if (cacheUse[c.id]) cacheCount(c.id, 0);
+    run(E);
+  })().catch(e => { E.err = e; if (eng === E) toast('Frames are not exact for this clip: ' + e.message, 6000); });
+  return E;
+}
+function engClose() { if (eng) { eng.close(); eng = null; } }
+// nothing more will be decoded: let everyone waiting carry on without their frame
+function giveUp(E) { for (const l of E.waits.values()) l.forEach(r => r(null)); E.waits.clear(); }
+// draw video frame f, turned upright as the video element shows it, filling a w × h canvas
+function drawUpright(f, rot, w, h, cv = canvasOf(w, h)) {
+  const x = cv.getContext('2d'), side = rot % 180 !== 0;
+  x.setTransform(1, 0, 0, 1, w / 2, h / 2); x.rotate(rot * Math.PI / 180);
+  x.drawImage(f, -(side ? h : w) / 2, -(side ? w : h) / 2, side ? h : w, side ? w : h);
+  return cv;
+}
+const canvasOf = (w, h) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; return cv; };
+// a decoded frame: hand it to whoever waits for it, and keep a screen-size copy
+function out(E, f) {
+  const n = E.byTs.get(f.timestamp);
+  if (n == null || E.closed) { f.close(); return; }
+  const full = E.waits.get('f' + n);
+  if (full) {
+    const side = E.ix.rot % 180 !== 0, cv = drawUpright(f, E.ix.rot, side ? f.displayHeight : f.displayWidth, side ? f.displayWidth : f.displayHeight);
+    E.waits.delete('f' + n); full.forEach(r => r(cv));
+  }
+  const small = E.waits.get(n);
+  if (!E.have[n] || small) {
+    const cv = drawUpright(f, E.ix.rot, E.sw, E.sh, E.pool.pop());
+    if (small) { const copy = canvasOf(E.sw, E.sh); copy.getContext('2d').drawImage(cv, 0, 0); memPut(E, n, copy); E.waits.delete(n); small.forEach(r => r(copy)); }
+    if (!E.have[n] && db && !E.noStore) {
+      E.pend++;
+      E.chain = E.chain.then(async () => {
+        const blob = await toBlob(cv, .8);
+        E.pool.push(cv);
+        if (E.closed || E.have[n]) return;
+        try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.have[n] = 1; E.done++; cacheCount(E.c.id, blob.size); E.onStored?.(n); }
+        catch { if (!await cacheRoom(E.c.id)) E.noStore = true; }
+      }).finally(() => E.pend--);
+    } else E.pool.push(cv);
+  }
+  f.close();
+}
+function memPut(E, n, img) {
+  E.mem.delete(n); E.mem.set(n, img);
+  while (E.mem.size > 12) E.mem.delete(E.mem.keys().next().value);
+}
+const gopLeft = (E, g) => E.gops[g].frames.some(n => !E.have[n]);
+// decode jobs first (newest first), then the background pass: on from the cursor, then the gaps from the start
+async function run(E) {
+  if (E.busy || !E.ix) return;
+  E.busy = true;
+  try {
+    while (!E.closed && !E.err) {
+      let g = E.jobs.shift();
+      if (g == null) {
+        if (E.hold || document.hidden || E.noStore || !db) break;
+        if (E.done >= E.ix.count) break;
+        if (!await cacheRoom(E.c.id)) { E.noStore = true; break; }
+        while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++;
+        if (E.cursor >= E.gops.length) { E.cursor = 0; while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++; }
+        if (E.cursor >= E.gops.length) break;
+        g = E.cursor;
+      }
+      await decodeGop(E, g);
+    }
+  } catch (e) { E.err = e; giveUp(E); } finally { E.busy = false; }
+}
+async function decodeGop(E, g) {
+  const { a, b } = E.gops[g], ix = E.ix;
+  let lo = Infinity, hi = 0;
+  for (let i = a; i < b; i++) { lo = Math.min(lo, ix.off[i]); hi = Math.max(hi, ix.off[i] + ix.size[i]); }
+  const buf = await rd(E.c.file, lo, hi);
+  for (let i = a; i < b && !E.closed; i++) {
+    if (E.pend > 6) await E.chain; // don't run far ahead of the JPEG saving
+    E.dec.decode(new EncodedVideoChunk({ type: i === a ? 'key' : 'delta', timestamp: Math.round(ix.pts[i] * 1e6 / ix.scale), data: buf.subarray(ix.off[i] - lo, ix.off[i] - lo + ix.size[i]) }));
+  }
+  if (!E.closed) await E.dec.flush();
+}
+/** Frame n: screen size (full = false) or full size, unrotated. Resolves null if it cannot be had. */
+async function frameImg(E, n, full) {
+  await E.ready;
+  if (!E.ix || E.closed || n < 0 || n >= E.ix.count) return null;
+  if (!full && E.mem.has(n)) { const img = E.mem.get(n); memPut(E, n, img); return img; }
+  if (!full && E.have[n]) { // as a canvas: WebGL won't turn an ImageBitmap the right way up
+    try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob), img = canvasOf(bm.width, bm.height); img.getContext('2d').drawImage(bm, 0, 0); bm.close(); memPut(E, n, img); return img; } } catch {}
+  }
+  if (E.err) return null;
+  return new Promise(res => {
+    const k = full ? 'f' + n : n;
+    (E.waits.get(k) || E.waits.set(k, []).get(k)).push(res);
+    const g = E.gopOf[n];
+    if (!E.jobs.includes(g)) E.jobs.unshift(g);
+    if (gopLeft(E, g)) E.cursor = g; // jumped ahead: the background pass carries on from here
+    run(E);
+  });
+}
+/** Frame n's saved JPEG (for gallery tiles), decoding it first if needed. */
+async function frameBlob(E, n) {
+  await E.ready;
+  if (!E.ix) return null;
+  if (!E.have[n]) { await frameImg(E, n, false); await E.chain; }
+  const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)).catch(() => null);
+  return r && r.blob;
+}
+function engHold(on) { if (!eng) return; eng.hold = on; if (!on) run(eng); }
+document.addEventListener('visibilitychange', () => { if (!document.hidden && eng) run(eng); });
+
 /* ---------- viewer ---------- */
 const vid = $('vid'), stage = $('stage');
 const vZ = makeZoom(stage, $('vZoom'), $('fitBtn'));
 let dur = 0;
 
 function openClip(c, startFrame) {
-  cur = c; dur = c.dur || 0;
-  fps = c.fps || 30; fpsSure = !!c.fps;
+  cur = c; dur = c.dur || 0; shown = null; req = '';
+  const E = engineFor(c);
+  fps = c.fps || 30;
   $('vName').textContent = c.name;
   vid.src = c.url || (c.url = URL.createObjectURL(c.file));
   vid.muted = !lsGet('sound', false);
@@ -664,10 +910,14 @@ function openClip(c, startFrame) {
   const s = cs();
   refreshLook();
   $('loopBtn').classList.toggle('on', s.loop);
-  if (!c.fps) measureFps(c.url).then(f => { if (f && cur === c) { c.fps = fps = f; fpsSure = true; updMeta(); renderSpeeds(); renderMarks(); persistClipMeta(); } });
   vid.onerror = () => toast('Could not play this clip: ' + mediaErr(vid), 8000);
-  vid.onloadedmetadata = () => {
-    dur = vid.duration; layout(); renderSpeeds(); renderMarks(); updMeta();
+  vid.onloadedmetadata = async () => {
+    dur = vid.duration; layout();
+    await E.ready;
+    if (cur !== c) return;
+    if (E.ix && c.fps !== E.ix.fps) { c.fps = E.ix.fps; persistMeta(c); }
+    fps = c.fps || 30;
+    renderSpeeds(); renderMarks(); updMeta();
     $('tDur').textContent = fmt(dur);
     if (startFrame == null && synced() && s.at != null) startFrame = s.at;
     if (startFrame != null) goFrame(startFrame);
@@ -678,19 +928,28 @@ $('backBtn').onclick = () => { closeLook(); vid.pause(); vid.removeAttribute('sr
 
 function updMeta() {
   if (!cur) return;
-  const f = fpsSure ? Math.round(fps) + ' fps' : '';
-  $('vMeta').textContent = [cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', f].filter(Boolean).join(' · ');
+  const E = eng && eng.c === cur && eng.ix ? eng : null;
+  const prog = E && E.done < E.ix.count ? `frames ${Math.floor(E.done / E.ix.count * 100)}%` : '';
+  const t = [cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', cur.fps ? Math.round(cur.fps) + ' fps' : '', prog].filter(Boolean).join(' · ');
+  if ($('vMeta').textContent !== t) $('vMeta').textContent = t;
 }
 
-// fit the (possibly rotated) video in the stage
-function layout() {
+// fit the (possibly rotated) video in the stage; when only the stage's size changes (hiding the controls,
+// turning the phone) the zoom stays, on the same spot of the picture
+let fitWas = null;
+function layout(e) {
   if (!cur || !vid.videoWidth) return;
-  vZ.reset();
   const turn = cs().turn, side = turn % 180 !== 0;
   const W = stage.clientWidth, H = stage.clientHeight;
   const vw = vid.videoWidth, vh = vid.videoHeight;
   const sw = side ? vh : vw, sh = side ? vw : vh;
-  const k = Math.min(W / sw, H / sh);
+  const k = Math.min(W / sw, H / sh), f = fitWas;
+  if (Array.isArray(e) && f && vZ.s > 1) {
+    const cx = ((f.W / 2 - vZ.x) / vZ.s - f.W / 2) / f.k, cy = ((f.H / 2 - vZ.y) / vZ.s - f.H / 2) / f.k;
+    vZ.x = W / 2 - vZ.s * (W / 2 + cx * k); vZ.y = H / 2 - vZ.s * (H / 2 + cy * k);
+    vZ.clamp(); vZ.apply();
+  } else vZ.reset();
+  fitWas = { W, H, k };
   for (const el of [vid, vcv]) {
     el.style.width = vw * k + 'px'; el.style.height = vh * k + 'px';
     el.style.transform = `translate(-50%,-50%) rotate(${turn}deg)`;
@@ -698,45 +957,6 @@ function layout() {
   refreshLook();
 }
 new ResizeObserver(layout).observe(stage);
-
-/* fps: play a hidden copy at 1/8 speed for a moment and read the frame timestamps
-   (requestVideoFrameCallback). Slow playback means even 240 fps files show every frame. */
-async function measureFps(url) {
-  let v;
-  try { v = await helperVideo(url); } catch { return null; }
-  if (!v.requestVideoFrameCallback) { dropVideo(v); return null; }
-  return new Promise(res => {
-    const gaps = []; let last = null, done = false;
-    const finish = () => {
-      if (done) return; done = true; clearTimeout(to);
-      dropVideo(v);
-      if (gaps.length < 6) return res(null);
-      gaps.sort((a, b) => a - b);
-      const raw = 1 / gaps[Math.floor(gaps.length * 0.3)];
-      res(COMMON_FPS.reduce((b, x) => Math.abs(x - raw) < Math.abs(b - raw) ? x : b, 30));
-    };
-    const onF = (now, m) => {
-      if (done) return;
-      if (last != null && m.mediaTime > last) { const gp = m.mediaTime - last; if (gp > 0.0005 && gp < 0.2) gaps.push(gp); }
-      last = m.mediaTime;
-      if (gaps.length >= 30) return finish();
-      v.requestVideoFrameCallback(onF);
-    };
-    const to = setTimeout(finish, 5000);
-    seekTo(v, Math.min(0.2, (isFinite(v.duration) ? v.duration : 1) / 4)).then(() => {
-      try { v.playbackRate = 0.125; } catch {}
-      v.requestVideoFrameCallback(onF);
-      v.play().catch(finish);
-    });
-  });
-}
-async function persistClipMeta() {
-  if (!db || !cur) return;
-  try {
-    const all = await getAll('clips'); const r = all.find(x => x.id === cur.id);
-    if (r) { r.fps = cur.fps; await put('clips', r); }
-  } catch {}
-}
 
 /* speed chips: plain fractions plus "real time" for high-fps slo-mo files */
 function speedList() {
@@ -762,15 +982,17 @@ function applyRate() {
 }
 
 /* play / pause / loop range */
-function play() { applyRate(); vid.play().catch(() => { $('bigplay').hidden = false; }); }
+function play() { applyRate(); vid.play().catch(() => {}); }
 function pause() { vid.pause(); }
-$('playBtn').onclick = () => vid.paused ? (atEnd() && (vid.currentTime = cs().a ?? 0), play()) : pause();
+const playPause = () => vid.paused ? (atEnd() && (vid.currentTime = cs().a ?? 0), play()) : pause();
+$('playBtn').onclick = $('mPlay').onclick = playPause;
 const atEnd = () => vid.currentTime >= (cs().b ?? dur) - 0.5 / fps;
-vid.addEventListener('play', () => { $('playIco').innerHTML = '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>'; $('playBtn').ariaLabel = 'Pause'; $('bigplay').hidden = true; applyRate(); });
-vid.addEventListener('pause', () => { $('playIco').innerHTML = '<path d="M7 4l13 8-13 8z"/>'; $('playBtn').ariaLabel = 'Play'; tick(); keepAt(); });
+const PLAY = '<path d="M7 4l13 8-13 8z"/>', PAUSE = '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
+vid.addEventListener('play', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
+vid.addEventListener('pause', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PLAY; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Play'; tick(); keepAt(); });
 // the frame the player is on, so the gallery and the player stay on the same frame (Synced)
 const synced = () => lsGet('sync', true);
-function keepAt() { if (cur && vid.paused && dur) { cs().at = pendingFrame ?? frameAt(vid.currentTime); saveSettings(); } }
+function keepAt() { if (cur && vid.paused && dur) { cs().at = curN(); saveSettings(); } }
 vid.addEventListener('ended', () => { if (cs().loop) { vid.currentTime = cs().a ?? 0; play(); } });
 function loopCheck() {
   if (!cur || vid.paused) return;
@@ -784,16 +1006,15 @@ function loopCheck() {
 function pct(t) { return dur ? (t / dur * 100) + '%' : '0'; }
 function tick() {
   if (!cur) return;
-  drawLook();
+  wantExact(); drawLook();
   loopCheck();
-  const t = vid.currentTime;
+  const t = vid.currentTime, fr = curN(), s = cs(), ln = lookName(s);
   $('fill').style.width = pct(t); $('knob').style.left = pct(t);
-  const fr = frameAt(t);
   $('tLabel').textContent = fmt(t) + ' · f' + fr;
-  const s = cs();
-  const ln = lookName(s);
+  $('mFrame').textContent = 'f' + fr;
   $('hud').innerHTML = `<span class="s">${speedLabel(s.speed)}</span>${vid.paused ? ' · frame ' + fr : ''}${ln ? ` · <span class="s">${esc(ln)}</span>` : ''}`;
   $('starBtn').classList.toggle('on', isStarred(fr));
+  updMeta();
 }
 (function loop() { tick(); requestAnimationFrame(loop); })();
 vid.addEventListener('seeked', tick);
@@ -813,89 +1034,88 @@ function renderMarks() {
   $('clrBtn').textContent = `A–B ${((b ?? dur) - (a ?? 0)).toFixed(2)} s  ×`;
 }
 
+/* the timeline scrubs frame by frame while paused */
 let scrubbing = false, wasPlaying = false;
 const bar = $('bar');
 function scrubTo(x) {
   const r = bar.getBoundingClientRect();
-  const t = Math.max(0, Math.min(1, (x - r.left) / r.width)) * dur;
-  if (vid.fastSeek && !vid.paused) vid.fastSeek(t); else vid.currentTime = t;
+  goFrame(frameAt(Math.max(0, Math.min(1, (x - r.left) / r.width)) * dur));
 }
 bar.onpointerdown = e => { scrubbing = true; wasPlaying = !vid.paused; pause(); bar.setPointerCapture(e.pointerId); scrubTo(e.clientX); };
 bar.onpointermove = e => { if (scrubbing) scrubTo(e.clientX); };
 bar.onpointerup = bar.onpointercancel = e => { if (!scrubbing) return; scrubbing = false; scrubTo(e.clientX); if (wasPlaying) play(); };
 
-/* frame stepping: seek to the middle of the target frame so the browser shows exactly that frame */
-const frameAt = t => Math.max(0, Math.floor(t * fps + 1e-3));
-const lastFrame = () => Math.max(0, Math.ceil(dur * fps) - 1);
+/* frames: numbered as the file lists them (exact frames); the video is moved to the middle of the frame so
+   playing carries on from there, and while paused the exact decoded frame is shown over it */
+const times = () => eng && eng.c === cur && eng.ix ? eng.ix.times : null;
+function frameAtIn(ts, t) {
+  let lo = 0, hi = ts.length - 1;
+  while (lo < hi) { const m = (lo + hi + 1) >> 1; if (ts[m] <= t + 1e-6) lo = m; else hi = m - 1; }
+  return lo;
+}
+const frameAt = t => { const ts = times(); return ts ? frameAtIn(ts, t) : Math.max(0, Math.floor(t * fps + 1e-3)); };
+const lastFrame = () => { const ts = times(); return ts ? ts.length - 1 : Math.max(0, Math.ceil(dur * fps) - 1); };
+const midOf = (ts, n) => n + 1 < ts.length ? (ts[n] + ts[n + 1]) / 2 : ts[n] + 0.5 / fps;
 let pendingFrame = null;
+const curN = () => pendingFrame ?? frameAt(vid.currentTime);
 function goFrame(n) {
   n = Math.max(0, Math.min(lastFrame(), n));
   pendingFrame = n;
-  vid.currentTime = (n + 0.5) / fps;
+  const ts = times();
+  vid.currentTime = ts ? midOf(ts, n) : (n + 0.5) / fps;
 }
 function step(k) {
   pause();
-  const base = pendingFrame != null && vid.seeking ? pendingFrame : frameAt(vid.currentTime);
-  goFrame(base + k);
+  goFrame(curN() + k);
 }
 vid.addEventListener('seeked', () => { if (!vid.seeking) { pendingFrame = null; keepAt(); } });
-function holdRepeat(btn, k) {
+// tap = one frame, hold = glide
+function holdRepeat(btn, fn, ms = 70) {
   let h = null, iv = null;
-  btn.onpointerdown = e => { e.preventDefault(); step(k); h = setTimeout(() => iv = setInterval(() => { if (!vid.seeking) step(k); }, 70), 380); };
+  btn.onpointerdown = e => { e.preventDefault(); fn(); h = setTimeout(() => iv = setInterval(fn, ms), 380); };
   btn.onpointerup = btn.onpointerleave = btn.onpointercancel = () => { clearTimeout(h); clearInterval(iv); };
-  btn.onclick = e => { if (e.detail === 0) step(k); }; // keyboard
+  btn.onclick = e => { if (e.detail === 0) fn(); }; // keyboard
 }
-holdRepeat($('prevF'), -1); holdRepeat($('nextF'), 1);
+holdRepeat($('prevF'), () => step(-1)); holdRepeat($('nextF'), () => step(1));
+holdRepeat($('mPrev'), () => step(-1)); holdRepeat($('mNext'), () => step(1));
 
-/* stage gestures: tap centre = play/pause; when paused, tap left/right edge = step (hold repeats);
-   horizontal drag = scrub frame by frame */
-let g = null;
-stage.onpointerdown = e => {
-  if (!cur) return;
-  stage.setPointerCapture(e.pointerId);
-  if (vZ.down(e)) { if (g) { clearTimeout(g.rep); g.cancel = true; } return; }
-  if (vZ.pts.size > 1) return;
-  const r = stage.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width;
-  g = { x: e.clientX, y: e.clientY, fx, moved: false, start: frameAt(vid.currentTime), t0: Date.now(), rep: null, base: { x: vZ.x, y: vZ.y }, zoomed: vZ.s > 1 };
-  if (vid.paused && (fx < .26 || fx > .74)) {
-    const k = fx < .26 ? -1 : 1;
-    g.edge = k;
-    g.rep = setTimeout(function rep() { if (!vid.seeking) step(k); flash(k); g && (g.rep = setTimeout(rep, 70)); }, 420);
-  }
-};
-stage.onpointermove = e => {
-  if (vZ.move(e) || !g || g.cancel) return;
-  const dx = e.clientX - g.x, dy = e.clientY - g.y;
-  if (g.zoomed) {
-    if (!g.moved && Math.hypot(dx, dy) > 8) { g.moved = true; clearTimeout(g.rep); }
-    if (g.moved) vZ.pan(dx, dy, g.base);
-    return;
-  }
-  if (!g.moved && Math.abs(dx) > 12) { g.moved = true; clearTimeout(g.rep); pause(); }
-  if (g.moved) {
-    const per = Math.max(4, Math.min(14, stage.clientWidth / 60)); // px per frame
-    goFrame(g.start + Math.round(dx / per));
-  }
-};
-stage.onpointerup = e => {
-  vZ.up(e);
-  if (!g) return;
-  clearTimeout(g.rep);
-  if (g.cancel) { if (!vZ.pts.size) g = null; return; }
-  const held = Date.now() - g.t0 > 420;
-  if (!g.moved && !held) {
-    if (g.edge) { step(g.edge); flash(g.edge); }
-    else vid.paused ? play() : pause();
-  }
-  g = null;
-};
-stage.onpointercancel = e => { vZ.up(e); if (g) clearTimeout(g.rep); g = null; };
-function flash(k) { const el = stage.querySelector(k < 0 ? '.edge.l' : '.edge.r'); el.classList.add('flash'); clearTimeout(el.h); el.h = setTimeout(() => el.classList.remove('flash'), 160); }
+// the exact frame for where the player is paused: screen size, or full size when zoomed in past 1.5×
+let shown = null, req = '';
+function wantExact() {
+  if (!vid.paused || !eng || eng.c !== cur || !eng.ix) return;
+  const n = curN(), full = vZ.s > 1.5, k = n + (full ? 'f' : '');
+  if (k === req || (shown && shown.n === n && (shown.full || !full))) return;
+  req = k;
+  const E = eng;
+  frameImg(E, n, full).then(img => { if (img && eng === E && cur === E.c && curN() === n) { shown = { n, img, full }; vDirty = true; } });
+}
+
+/* the picture only zooms (two fingers) and pans (one finger, when zoomed in): no taps, so nothing happens by accident */
+function panZoom(el, z) {
+  let g = null;
+  el.onpointerdown = e => {
+    el.setPointerCapture(e.pointerId);
+    if (z.down(e) || z.pts.size > 1) { g = null; return; }
+    g = { x: e.clientX, y: e.clientY, base: { x: z.x, y: z.y } };
+  };
+  el.onpointermove = e => { if (!z.move(e) && g && z.s > 1) z.pan(e.clientX - g.x, e.clientY - g.y, g.base); };
+  el.onpointerup = el.onpointercancel = e => { z.up(e); g = null; };
+}
+panZoom(stage, vZ);
+
+/* hide the controls: only a slim strip with ◀ play ▶ and show stays */
+function setMini(on) {
+  lsSet('mini', on);
+  $('viewer').classList.toggle('mini', on); $('lb').classList.toggle('mini', on);
+}
+$('hideBtn').onclick = $('lbHide').onclick = () => setMini(true);
+$('mShow').onclick = $('lbShow').onclick = () => setMini(false);
+setMini(lsGet('mini', false));
 
 /* keyboard (for testing on a computer) */
 document.addEventListener('keydown', e => {
   if (!cur || $('viewer').hidden) return;
-  if (e.key === ' ') { e.preventDefault(); $('playBtn').click(); }
+  if (e.key === ' ') { e.preventDefault(); playPause(); }
   else if (e.key === 'ArrowLeft' || e.key === ',') step(-1);
   else if (e.key === 'ArrowRight' || e.key === '.') step(1);
 });
@@ -914,7 +1134,7 @@ $('soundBtn').onclick = () => { vid.muted = !vid.muted; lsSet('sound', !vid.mute
 
 /* ---------- grabbing a frame as an image ---------- */
 function grab(v, turn, maxSide) {
-  const vw = v.videoWidth, vh = v.videoHeight;
+  const vw = v.videoWidth || v.width, vh = v.videoHeight || v.height;
   const k = maxSide ? Math.min(1, maxSide / Math.max(vw, vh)) : 1;
   const w = Math.round(vw * k), h = Math.round(vh * k);
   const side = turn % 180 !== 0;
@@ -927,8 +1147,13 @@ function grab(v, turn, maxSide) {
 }
 const toBlob = (cv, q = .95) => new Promise(r => cv.toBlob(r, 'image/jpeg', q));
 const baseName = () => cur.name.replace(/\.[^.]+$/, '');
-
 const settled = () => new Promise(r => vid.seeking ? vid.addEventListener('seeked', () => r(), { once: true }) : r());
+/** The player's frame n, full size and exact (the video's picture if the clip can't be decoded), turned as set. */
+async function exactStill(n) {
+  const img = eng && eng.c === cur ? await frameImg(eng, n, true) : null;
+  if (!img) await settled();
+  return grab(img || vid, cs().turn);
+}
 
 /* ---------- stars: a starred frame is kept as a full-size JPEG in the gallery ---------- */
 const isStarred = fr => cur && frames.some(f => f.clip === cur.id && f.frame === fr);
@@ -941,11 +1166,10 @@ async function addStar(c, fr, t, cv) {
 }
 const starOf = (c, fr) => frames.find(f => f.clip === c.id && f.frame === fr);
 $('starBtn').onclick = async () => {
-  pause(); await settled();
-  const fr = frameAt(vid.currentTime);
-  const have = starOf(cur, fr);
+  pause();
+  const fr = curN(), have = starOf(cur, fr);
   if (have) { await removeFrame(have); toast('Star removed', 1400); }
-  else { await addStar(cur, fr, vid.currentTime, grab(vid, cs().turn)); toast('★ Frame ' + fr, 1400); }
+  else { await addStar(cur, fr, vid.currentTime, await exactStill(fr)); toast('★ Frame ' + fr, 1400); }
   renderMarks(); tick();
 };
 async function removeFrame(f) {
@@ -957,7 +1181,7 @@ async function removeFrame(f) {
 $('framesBtn').onclick = () => { pause(); keepAt(); closeLook(); const c = cur; vid.removeAttribute('src'); vid.load(); cur = null; openGallery(c); };
 
 /* ---------- frame gallery: every frame of a clip (or its A–B range) as tiles ---------- */
-const gal = { clip: null, step: 1, range: true, stars: false, list: [], thumbs: new Map(), want: new Set(), v: null, busy: false, fps: 30 };
+const gal = { clip: null, step: 1, range: true, stars: false, list: [], thumbs: new Map(), want: new Set(), busy: false };
 const galSet = c => settings[c.id] || {};
 function openGallery(c) { show('galleryView', true); setGalClip(c); }
 function renderGallery() {
@@ -974,9 +1198,11 @@ $('gClips').onclick = e => { const t = e.target.closest('[data-gi]'); if (t) set
 $('gClip').onclick = showPick;
 async function setGalClip(c) {
   if (gal.clip !== c) { clearThumbs(); gal.clip = c; gal.stars = false; }
-  if (!c.url) c.url = URL.createObjectURL(c.file);
-  if (!c.fps) { $('gNote').textContent = 'Reading frame rate…'; c.fps = await measureFps(c.url) || 30; persistMeta(c); }
-  gal.fps = c.fps;
+  const E = engineFor(c);
+  $('gPick').hidden = true; $('fgrid').innerHTML = ''; $('gNote').textContent = 'Reading the clip…';
+  await E.ready;
+  if (gal.clip !== c) return;
+  if (!E.ix) { $('gNote').textContent = 'Could not read this clip’s frames: ' + (E.err && E.err.message); return; }
   renderFrames(synced() ? galSet(c).at ?? null : null);
 }
 $('gPlay').onclick = () => { const c = gal.clip; if (c) openClip(c, synced() ? galSet(c).at ?? null : null); };
@@ -1001,19 +1227,20 @@ $('gScroll').addEventListener('touchend', e => { if (e.touches.length < 2) gp = 
 function clearThumbs() {
   for (const u of gal.thumbs.values()) URL.revokeObjectURL(u);
   gal.thumbs.clear(); gal.want.clear();
-  if (gal.v) { dropVideo(gal.v); gal.v = null; }
 }
 function galRange(c) {
-  const st = galSet(c), f = gal.fps, last = Math.max(0, Math.ceil(c.dur * f) - 1);
+  const st = galSet(c), ts = eng.ix.times, last = ts.length - 1;
   const has = st.a != null || st.b != null;
-  if (has && gal.range) return [Math.max(0, Math.floor((st.a ?? 0) * f + 1e-3)), Math.min(last, Math.floor((st.b ?? c.dur) * f + 1e-3)), has];
+  if (has && gal.range) return [frameAtIn(ts, st.a ?? 0), st.b != null ? frameAtIn(ts, st.b) : last, has];
   return [0, last, has];
 }
 function renderFrames(focus) {
-  const c = gal.clip; if (!c) return;
+  const c = gal.clip; if (!c || !eng || eng.c !== c || !eng.ix) return;
   $('gPick').hidden = true; $('gbar').hidden = $('gHead').hidden = $('gCountRow').hidden = false; $('gNote').textContent = '';
   $('gSync').classList.toggle('on', synced()); $('gSync').ariaPressed = synced();
   setCols(galCols());
+  const turn = galSet(c).turn || 0;
+  $('fgrid').style.setProperty('--turn', turn + 'deg'); $('fgrid').classList.toggle('side', turn % 180 !== 0);
   $('gClipName').textContent = c.name;
   const [fa, fb, has] = galRange(c);
   $('gRange').hidden = !has; $('gRange').classList.toggle('on', gal.range);
@@ -1024,12 +1251,12 @@ function renderFrames(focus) {
   else for (let n = fa; n <= fb; n += gal.step) list.push(n);
   gal.list = list;
   const at = galSet(c).at;
-  $('gCount').innerHTML = list.length + ' frames · ' + Math.round(gal.fps) + ' fps' + (synced() && at != null ? ` · on frame <b>${at}</b>` : '');
+  $('gCount').innerHTML = list.length + ' frames · ' + Math.round(eng.ix.fps) + ' fps' + (synced() && at != null ? ` · on frame <b>${at}</b>` : '');
   if (gal.stars && !list.length) $('gNote').textContent = 'No starred frames in this clip yet. Tap ★ on a frame to star it.';
   $('fgrid').innerHTML = list.map(n => `<button data-f="${n}" class="${starOf(c, n) ? 'st' : ''}"><img alt=""${gal.thumbs.has(n) ? ` src="${gal.thumbs.get(n)}"` : ''}><span>${n}</span></button>`).join('');
   gal.want.clear();
   for (const el of $('fgrid').children) gio.observe(el);
-  if (focus != null) {
+  if (focus != null && list.length) {
     const near = list.reduce((b, x) => Math.abs(x - focus) < Math.abs(b - focus) ? x : b, list[0]);
     const el = $('fgrid').querySelector(`[data-f="${near}"]`);
     if (el) { el.classList.add('cur'); requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' })); }
@@ -1042,89 +1269,64 @@ const gio = new IntersectionObserver(es => {
   for (const e of es) { const n = +e.target.dataset.f; if (e.isIntersecting) gal.want.add(n); else gal.want.delete(n); }
   pumpThumbs();
 }, { root: $('gScroll'), rootMargin: '400px 0px' });
-// one hidden video makes the thumbnails, visible tiles first, in frame order
+// tiles show the saved frames, visible ones first, in frame order (decoding them if the background pass isn't there yet)
 async function pumpThumbs() {
   if (gal.busy || !gal.clip) return;
   gal.busy = true;
-  const c = gal.clip;
+  const c = gal.clip, E = engineFor(c);
   try {
-    if (!gal.v) {
-      const v = await helperVideo(c.url);
-      if (gal.clip !== c) { dropVideo(v); return; }
-      gal.v = v;
-    }
-    while (gal.clip === c && gal.v) {
-      const todo = [...gal.want].filter(n => !gal.thumbs.has(n)).sort((x, y) => x - y);
-      if (!todo.length) break;
-      const n = todo[0], v = gal.v;
-      await seekTo(v, (n + 0.5) / gal.fps);
-      if (gal.clip !== c || !gal.v) break;
-      const blob = await toBlob(grab(v, galSet(c).turn || 0, 300), .72);
+    while (gal.clip === c) {
+      const n = [...gal.want].filter(n => !gal.thumbs.has(n)).sort((x, y) => x - y)[0];
+      if (n == null) break;
+      const blob = await frameBlob(E, n);
+      if (gal.clip !== c) break;
+      if (!blob) { gal.want.delete(n); continue; }
       const u = URL.createObjectURL(blob); gal.thumbs.set(n, u);
       const img = $('fgrid').querySelector(`[data-f="${n}"] img`); if (img) img.src = u;
     }
   } catch {} finally { gal.busy = false; }
 }
 
-/* full-screen frame: full resolution, pinch to zoom, tap edges or swipe for the next frame */
-const lb = { i: 0, v: null, clip: null, seq: 0 };
+/* full-screen frame: the exact frame (screen size at once, then full size), pinch to zoom, ◀ ▶ to step */
+const lb = { i: 0, seq: 0, raw: null, h: null };
 $('fgrid').onclick = e => { const b = e.target.closest('[data-f]'); if (b) openFrame(gal.list.indexOf(+b.dataset.f)); };
 async function openFrame(i) {
   if (i < 0 || i >= gal.list.length) return;
-  lb.i = i; const c = gal.clip, n = gal.list[i], seq = ++lb.seq;
+  lb.i = i; const c = gal.clip, n = gal.list[i], seq = ++lb.seq, E = engineFor(c);
   if (synced()) { (settings[c.id] ||= { speed: 1, a: null, b: null, turn: 0, loop: true }).at = n; saveSettings(); }
   $('lb').hidden = false;
-  $('lbName').textContent = 'Frame ' + n;
+  $('lbName').textContent = 'Frame ' + n; $('lbFrame').textContent = 'f' + n;
   $('lbStar').classList.toggle('on', !!starOf(c, n));
-  if (lb.clip !== c || !lb.v) {
-    dropVideo(lb.v); lb.v = null; lb.clip = c;
-    try { lb.v = await helperVideo(c.url); } catch (e) { toast('Could not show the frame: ' + e.message); return; }
-  }
-  const v = lb.v;
-  await seekTo(v, (n + 0.5) / gal.fps);
+  const paint = img => {
+    const src = grab(img, galSet(c).turn || 0), cv = $('lbCv');
+    cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(withLook(src, galSet(c)), 0, 0);
+    return src;
+  };
+  lb.raw = null;
+  const small = await frameImg(E, n, false);
   if (seq !== lb.seq) return;
-  const src = lb.raw = grab(v, galSet(c).turn || 0), cv = $('lbCv');
-  cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(withLook(src, galSet(c)), 0, 0);
+  if (small) paint(small);
+  // full size once you stop on this frame
+  clearTimeout(lb.h);
+  lb.h = setTimeout(async () => {
+    const full = await frameImg(E, n, true);
+    if (seq === lb.seq && full) lb.raw = paint(full);
+  }, 200);
 }
 function closeLb() {
-  $('lb').hidden = true; lbZ.reset();
-  dropVideo(lb.v); lb.v = null; lb.clip = null;
+  $('lb').hidden = true; lbZ.reset(); lb.seq++;
   renderFrames(gal.list[lb.i]);
 }
 $('lbClose').onclick = closeLb;
 const lbStage = $('lbStage'), lbZ = makeZoom(lbStage, $('lbZoom'), $('lbFit'));
-let lg = null;
-function lbFlash(k) { const el = lbStage.querySelector(k < 0 ? '.edge.l' : '.edge.r'); el.classList.add('flash'); clearTimeout(el.h); el.h = setTimeout(() => el.classList.remove('flash'), 160); }
-function lbStep(k) { if (lb.i + k >= 0 && lb.i + k < gal.list.length) { lbFlash(k); openFrame(lb.i + k); } }
-lbStage.onpointerdown = e => {
-  lbStage.setPointerCapture(e.pointerId);
-  if (lbZ.down(e)) { if (lg) { clearTimeout(lg.rep); lg.cancel = true; } return; }
-  if (lbZ.pts.size > 1) return;
-  const r = lbStage.getBoundingClientRect(), fx = (e.clientX - r.left) / r.width;
-  lg = { x: e.clientX, y: e.clientY, moved: false, base: { x: lbZ.x, y: lbZ.y }, zoomed: lbZ.s > 1, edge: fx < .26 ? -1 : fx > .74 ? 1 : 0, t0: Date.now() };
-  if (lg.edge) lg.rep = setTimeout(function rep() { lbStep(lg.edge); lg && (lg.rep = setTimeout(rep, 90)); }, 420);
-};
-lbStage.onpointermove = e => {
-  if (lbZ.move(e) || !lg || lg.cancel) return;
-  const dx = e.clientX - lg.x, dy = e.clientY - lg.y;
-  if (!lg.moved && Math.hypot(dx, dy) > 10) { lg.moved = true; clearTimeout(lg.rep); }
-  if (lg.moved && lg.zoomed) lbZ.pan(dx, dy, lg.base);
-};
-lbStage.onpointerup = e => {
-  lbZ.up(e);
-  if (!lg) return;
-  clearTimeout(lg.rep);
-  if (lg.cancel) { if (!lbZ.pts.size) lg = null; return; }
-  const dx = e.clientX - lg.x;
-  if (lg.moved && !lg.zoomed && Math.abs(dx) > 40) lbStep(dx < 0 ? 1 : -1);
-  else if (!lg.moved && lg.edge && Date.now() - lg.t0 < 420) lbStep(lg.edge);
-  lg = null;
-};
-lbStage.onpointercancel = e => { lbZ.up(e); if (lg) clearTimeout(lg.rep); lg = null; };
-$('lbSave').onclick = async () => saveFile(await toBlob($('lbCv')), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
+panZoom(lbStage, lbZ);
+const lbStep = k => { if (lb.i + k >= 0 && lb.i + k < gal.list.length) openFrame(lb.i + k); };
+holdRepeat($('lbPrev'), () => lbStep(-1), 90); holdRepeat($('lbNext'), () => lbStep(1), 90);
+const lbFull = async () => { const n = gal.list[lb.i]; return lb.raw || grab(await frameImg(engineFor(gal.clip), n, true), galSet(gal.clip).turn || 0); };
+$('lbSave').onclick = async () => saveFile(await toBlob(withLook(await lbFull(), galSet(gal.clip))), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
 $('lbStar').onclick = async () => {
   const c = gal.clip, n = gal.list[lb.i], have = starOf(c, n);
-  if (have) await removeFrame(have); else await addStar(c, n, (n + 0.5) / gal.fps, lb.raw);
+  if (have) await removeFrame(have); else await addStar(c, n, eng.ix.times[n], await lbFull());
   $('lbStar').classList.toggle('on', !have);
 };
 $('lbOpen').onclick = () => { const c = gal.clip, n = gal.list[lb.i]; closeLb(); openClip(c, n); };
@@ -1363,21 +1565,23 @@ function withLook(src, s, inPlace) {
   const x = out.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(G.cv, 0, 0);
   return out;
 }
-/* the player: a canvas over the video, drawn whenever the frame or the look changes */
+/* the player: a canvas over the video with the look, and while paused the exact decoded frame */
 const vcv = $('vcv');
-let vDirty = true, vLast = -1;
+let vDirty = true, vKey = '';
 function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
+  const exact = vid.paused && shown && shown.n === curN() ? shown : null, src = exact ? exact.img : vid;
   const side = s && s.turn % 180 !== 0;
-  // at most about 1.2 million pixels, never more than the video's own
-  const k = Math.min(devicePixelRatio || 1, Math.sqrt(1.2e6 / Math.max(1, W * H)), (vid.videoWidth || W) / Math.max(1, W));
+  // never more pixels than the picture's own; at most about 1.2 million (4 million for a full-size frame)
+  const k = Math.min((devicePixelRatio || 1) * vZ.s, Math.sqrt((exact && exact.full ? 4e6 : 1.2e6) / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
-  const G = hasOps(ops) && vid.readyState >= 2 && W ? glFor(vcv) : null;
+  const G = (exact || hasOps(ops)) && (exact || vid.readyState >= 2) && W ? glFor(vcv) : null;
   vcv.hidden = !G;
-  if (!G || (!vDirty && vid.currentTime === vLast)) return;
-  vDirty = false; vLast = vid.currentTime;
-  glLook(G, vid, w, h, ops);
+  const key = [exact ? exact.n + (exact.full ? 'f' : '') : vid.currentTime, w, h].join();
+  if (!G || (!vDirty && key === vKey)) return;
+  vDirty = false; vKey = key;
+  glLook(G, src, w, h, ops || { fns: null, sp: [] });
 }
 vid.addEventListener('seeked', () => { vDirty = true; });
 vid.addEventListener('loadeddata', () => { vDirty = true; });
@@ -1491,7 +1695,7 @@ function renderSave() {
   if (!hasAB) exp.range = 'all';
   const [a, b] = expSpan(s);
   for (const x of $('saveKind').children) x.classList.toggle('on', x.dataset.k === exp.kind);
-  $('saveKind').children[0].textContent = 'Still (frame ' + frameAt(vid.currentTime) + ')';
+  $('saveKind').children[0].textContent = 'Still (frame ' + curN() + ')';
   $('vidPane').hidden = still;
   $('expRange').innerHTML = segHtml('er', [['all', 'Whole clip'], ...(hasAB ? [['ab', `A–B · ${((s.b ?? dur) - (s.a ?? 0)).toFixed(2)} s`]] : [])], exp.range);
   $('expSpeeds').innerHTML = segHtml('es', [...new Set([...speedList(), s.speed])].sort((x, y) => x - y).map(x => [x, speedLabel(x)]), exp.speed);
@@ -1519,7 +1723,7 @@ let expAbort = null;
 $('expClose').onclick = () => { expAbort?.(); $('saveSheet').hidden = true; };
 $('expGo').onclick = async () => {
   const s = cs(), look = $('expLook').checked ? s : null;
-  if (exp.kind === 'still') { saveFile(await toBlob(withLook(grab(vid, s.turn), look, true)), `${baseName()} f${frameAt(vid.currentTime)}.jpg`); return; }
+  if (exp.kind === 'still') { const n = curN(); saveFile(await toBlob(withLook(await exactStill(n), look, true)), `${baseName()} f${n}.jpg`); return; }
   if (exp.blob) { saveFile(exp.blob, exp.name); return; }
   if (recMime() === null || !HTMLCanvasElement.prototype.captureStream) { toast('This browser cannot make videos'); return; }
   makeVideo(look);
@@ -1531,6 +1735,7 @@ async function makeVideo(look) {
   exp.busy = true; $('expGo').disabled = true; $('expRun').hidden = false; $('expMsg').textContent = 'Getting ready…'; $('expBar').style.width = '0';
   let v = null, stop = false;
   expAbort = () => { stop = true; };
+  engHold(true); // the background decoding waits, so recording gets the phone to itself
   try {
     v = await helperVideo(cur.url);
     const k = exp.size / Math.min(v.videoWidth, v.videoHeight);
@@ -1561,6 +1766,7 @@ async function makeVideo(look) {
         v.requestVideoFrameCallback ? v.requestVideoFrameCallback(onF) : requestAnimationFrame(onF);
       };
       v.requestVideoFrameCallback ? v.requestVideoFrameCallback(onF) : requestAnimationFrame(onF);
+      v.addEventListener('ended', onF, { once: true }); // no frame callback comes after the last frame
     });
     await new Promise(r => setTimeout(r, 300));
     rec.stop(); await finished;
@@ -1573,7 +1779,7 @@ async function makeVideo(look) {
   } catch {
     $('expMsg').textContent = 'Could not make the video here.';
   } finally {
-    dropVideo(v); expAbort = null; exp.busy = false;
+    dropVideo(v); expAbort = null; exp.busy = false; engHold(false);
     if (!stop) renderSave();
   }
 }

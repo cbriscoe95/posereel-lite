@@ -327,7 +327,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-18a';
+const APP_VERSION = '2026-12-18b';
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
@@ -676,8 +676,8 @@ function makeZoom(el, target, fitBtn) {
 /* ---------- exact frames: the clip's own index (MP4/MOV) and the phone's video decoder (WebCodecs) ----------
    Frame n is the n-th picture in display order as the file lists it, so stepping never lands a frame off.
    The whole clip is decoded in the background, start to finish (from where you jump to, if that part isn't
-   done yet, then the gaps), and each frame is kept as a screen-size JPEG. A frame wanted before then, or at
-   full size for zooming in, is decoded on the spot. */
+   done yet, then the gaps), and each frame is kept as a full-resolution JPEG. A frame wanted before then is
+   decoded on the spot. */
 const avcCodec = (t, d) => t + '.' + [d[1], d[2], d[3]].map(x => x.toString(16).padStart(2, '0')).join('');
 function hevcCodec(t, d) {
   const sp = d[1] >> 6, tier = (d[1] >> 5) & 1, prof = d[1] & 31, lvl = d[12];
@@ -847,8 +847,8 @@ class GifClock extends EventTarget {
 }
 const gifClock = new GifClock();
 
-/* the frame store: screen-size JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all */
-const CACHE_MAX = 1.5e9, CACHE_SIDE = 1280;
+/* the frame store: full-resolution JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all */
+const CACHE_MAX = 1.5e9, CACHE_Q = .92;
 let cacheUse = lsGet('cacheUse', {}); // clip id: {bytes, used}
 function cacheCount(id, bytes) { const u = cacheUse[id] ||= { bytes: 0, used: 0 }; u.bytes += bytes; u.used = Date.now(); clearTimeout(cacheCount.h); cacheCount.h = setTimeout(() => lsSet('cacheUse', cacheUse), 2000); }
 function cacheDrop(id) {
@@ -885,8 +885,10 @@ function engineFor(c) {
     E.gops = K.map((a, g) => ({ a, b: K[g + 1] ?? ix.pts.length, frames: [] }));
     E.gopOf = Uint32Array.from(ix.order, s => gopOfSample[s]);
     ix.order.forEach((s, n) => { E.gops[E.gopOf[n]].frames.push(n); E.byTs.set(Math.round(ix.pts[s] * 1e6 / ix.scale), n); });
-    const k = Math.min(1, CACHE_SIDE / Math.max(ix.w, ix.h)), side = ix.rot % 180 !== 0;
-    E.sw = Math.round((side ? ix.h : ix.w) * k); E.sh = Math.round((side ? ix.w : ix.h) * k);
+    const side = ix.rot % 180 !== 0;
+    E.fw = side ? ix.h : ix.w; E.fh = side ? ix.w : ix.h; // a frame, upright
+    // how many whole frames to hold in memory (recent ones, and ones waiting to be saved): about 160 MB of each
+    E.room = Math.max(2, Math.floor(160e6 / (E.fw * E.fh * 4)));
     E.have = new Uint8Array(ix.count);
     const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
     for (const id of keys) { const n = +String(id).split('#').pop(); if (n < ix.count && !E.have[n]) { E.have[n] = 1; E.done++; } }
@@ -905,29 +907,25 @@ function giveUp(E) { for (const l of E.waits.values()) l.forEach(r => r(null)); 
 // draw video frame f, turned upright as the video element shows it, filling a w × h canvas
 function drawUpright(f, rot, w, h, cv = canvasOf(w, h)) {
   const x = cv.getContext('2d'), side = rot % 180 !== 0;
+  // black first: a GIF's see-through pixels must not show what this (reused) canvas held before
+  x.setTransform(1, 0, 0, 1, 0, 0); x.fillStyle = '#000'; x.fillRect(0, 0, w, h);
   x.setTransform(1, 0, 0, 1, w / 2, h / 2); x.rotate(rot * Math.PI / 180);
   x.drawImage(f, -(side ? h : w) / 2, -(side ? w : h) / 2, side ? h : w, side ? w : h);
   return cv;
 }
 const canvasOf = (w, h) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; return cv; };
-// a decoded frame: hand it to whoever waits for it, and keep a screen-size copy
+// a decoded frame: hand it to whoever waits for it, and save it
 // (f is a video frame, or a GIF frame's canvas with its number n)
 function out(E, f, n = E.byTs.get(f.timestamp)) {
   if (n == null || E.closed) { f.close?.(); return; }
-  const full = E.waits.get('f' + n);
-  if (full) {
-    const fw = f.displayWidth || f.width, fh = f.displayHeight || f.height;
-    const side = E.ix.rot % 180 !== 0, cv = drawUpright(f, E.ix.rot, side ? fh : fw, side ? fw : fh);
-    E.waits.delete('f' + n); full.forEach(r => r(cv));
-  }
-  const small = E.waits.get(n);
-  if (!E.have[n] || small) {
-    const cv = drawUpright(f, E.ix.rot, E.sw, E.sh, E.pool.pop());
-    if (small) { const copy = canvasOf(E.sw, E.sh); copy.getContext('2d').drawImage(cv, 0, 0); memPut(E, n, copy); E.waits.delete(n); small.forEach(r => r(copy)); }
+  const wait = E.waits.get(n);
+  if (!E.have[n] || wait) {
+    const cv = drawUpright(f, E.ix.rot, E.fw, E.fh, E.pool.pop());
+    if (wait) { const copy = canvasOf(E.fw, E.fh); copy.getContext('2d').drawImage(cv, 0, 0); memPut(E, n, copy); E.waits.delete(n); wait.forEach(r => r(copy)); }
     if (!E.have[n] && db && !E.noStore) {
       E.pend++;
       E.chain = E.chain.then(async () => {
-        const blob = await toBlob(cv, .8);
+        const blob = await toBlob(cv, CACHE_Q);
         E.pool.push(cv);
         if (E.closed || E.have[n]) return;
         try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.have[n] = 1; E.done++; cacheCount(E.c.id, blob.size); E.onStored?.(n); }
@@ -939,7 +937,7 @@ function out(E, f, n = E.byTs.get(f.timestamp)) {
 }
 function memPut(E, n, img) {
   E.mem.delete(n); E.mem.set(n, img);
-  while (E.mem.size > 12) E.mem.delete(E.mem.keys().next().value);
+  while (E.mem.size > E.room) E.mem.delete(E.mem.keys().next().value);
 }
 const gopLeft = (E, g) => E.gops[g].frames.some(n => !E.have[n]);
 // decode jobs first (newest first), then the background pass: on from the cursor, then the gaps from the start
@@ -969,7 +967,7 @@ async function decodeGop(E, g) {
     const cv = E.gifCv ||= document.createElement('canvas');
     return gifFrames(ix, cv, async n => {
       out(E, cv, n);
-      if (E.pend > 6) await E.chain;
+      if (E.pend > E.room) await E.chain;
       return E.closed || (!E.waits.size && E.done + E.pend >= ix.count);
     });
   }
@@ -977,23 +975,22 @@ async function decodeGop(E, g) {
   for (let i = a; i < b; i++) { lo = Math.min(lo, ix.off[i]); hi = Math.max(hi, ix.off[i] + ix.size[i]); }
   const buf = await rd(E.c.file, lo, hi);
   for (let i = a; i < b && !E.closed; i++) {
-    if (E.pend > 6) await E.chain; // don't run far ahead of the JPEG saving
+    if (E.pend > E.room) await E.chain; // don't run far ahead of the JPEG saving
     E.dec.decode(new EncodedVideoChunk({ type: i === a ? 'key' : 'delta', timestamp: Math.round(ix.pts[i] * 1e6 / ix.scale), data: buf.subarray(ix.off[i] - lo, ix.off[i] - lo + ix.size[i]) }));
   }
   if (!E.closed) await E.dec.flush();
 }
-/** Frame n: screen size (full = false) or full size, unrotated. Resolves null if it cannot be had. */
-async function frameImg(E, n, full) {
+/** Frame n, full resolution and upright. Resolves null if it cannot be had. */
+async function frameImg(E, n) {
   await E.ready;
   if (!E.ix || E.closed || n < 0 || n >= E.ix.count) return null;
-  if (!full && E.mem.has(n)) { const img = E.mem.get(n); memPut(E, n, img); return img; }
-  if (!full && E.have[n]) { // as a canvas: WebGL won't turn an ImageBitmap the right way up
+  if (E.mem.has(n)) { const img = E.mem.get(n); memPut(E, n, img); return img; }
+  if (E.have[n]) { // as a canvas: WebGL won't turn an ImageBitmap the right way up
     try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob), img = canvasOf(bm.width, bm.height); img.getContext('2d').drawImage(bm, 0, 0); bm.close(); memPut(E, n, img); return img; } } catch {}
   }
   if (E.err) return null;
   return new Promise(res => {
-    const k = full ? 'f' + n : n;
-    (E.waits.get(k) || E.waits.set(k, []).get(k)).push(res);
+    (E.waits.get(n) || E.waits.set(n, []).get(n)).push(res);
     const g = E.gopOf[n];
     if (!E.jobs.includes(g)) E.jobs.unshift(g);
     if (gopLeft(E, g)) E.cursor = g; // jumped ahead: the background pass carries on from here
@@ -1004,7 +1001,7 @@ async function frameImg(E, n, full) {
 async function frameBlob(E, n) {
   await E.ready;
   if (!E.ix) return null;
-  if (!E.have[n]) { await frameImg(E, n, false); await E.chain; }
+  if (!E.have[n]) { await frameImg(E, n); await E.chain; }
   const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)).catch(() => null);
   return r && r.blob;
 }
@@ -1209,16 +1206,16 @@ function holdRepeat(btn, fn, ms = 70) {
 holdRepeat($('prevF'), () => step(-1)); holdRepeat($('nextF'), () => step(1));
 holdRepeat($('mPrev'), () => step(-1)); holdRepeat($('mNext'), () => step(1));
 
-// the exact frame for where the player is paused: screen size, or full size when zoomed in past 1.5×
+// the exact frame, full resolution, for where the player is paused
 let shown = null, req = '';
 function wantExact() {
   const gif = med === gifClock; // a GIF is always shown from its frames, playing too
   if (!(med.paused || gif) || !eng || eng.c !== cur || !eng.ix) return;
-  const n = curN(), full = med.paused && vZ.s > 1.5, k = n + (full ? 'f' : '');
-  if (k === req || (shown && shown.n === n && (shown.full || !full))) return;
-  req = k;
+  const n = curN();
+  if (n === req || (shown && shown.n === n)) return;
+  req = n;
   const E = eng;
-  frameImg(E, n, full).then(img => { if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img, full }; vDirty = true; } });
+  frameImg(E, n).then(img => { if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img }; vDirty = true; } });
 }
 
 /* the picture only zooms (two fingers) and pans (one finger, when zoomed in): no taps, so nothing happens by accident */
@@ -1281,7 +1278,7 @@ const baseName = () => cur.name.replace(/\.[^.]+$/, '');
 const settled = () => new Promise(r => med.seeking ? med.addEventListener('seeked', () => r(), { once: true }) : r());
 /** The player's frame n, full size and exact (the video's picture if the clip can't be decoded), turned as set. */
 async function exactStill(n) {
-  const img = eng && eng.c === cur ? await frameImg(eng, n, true) : null;
+  const img = eng && eng.c === cur ? await frameImg(eng, n) : null;
   if (!img) await settled();
   return grab(img || vid, cs().turn);
 }
@@ -1400,6 +1397,13 @@ const gio = new IntersectionObserver(es => {
   for (const e of es) { const n = +e.target.dataset.f; if (e.isIntersecting) gal.want.add(n); else gal.want.delete(n); }
   pumpThumbs();
 }, { root: $('gScroll'), rootMargin: '400px 0px' });
+// a tile's picture: the saved frame shrunk to the tile (a full frame in each tile would fill the phone's memory)
+async function tileOf(blob) {
+  const bm = await createImageBitmap(blob), k = Math.min(1, 640 / Math.max(bm.width, bm.height));
+  const cv = canvasOf(Math.round(bm.width * k), Math.round(bm.height * k));
+  cv.getContext('2d').drawImage(bm, 0, 0, cv.width, cv.height); bm.close();
+  return toBlob(cv, .85);
+}
 // tiles show the saved frames, visible ones first, in frame order (decoding them if the background pass isn't there yet)
 async function pumpThumbs() {
   if (gal.busy || !gal.clip) return;
@@ -1409,17 +1413,17 @@ async function pumpThumbs() {
     while (gal.clip === c) {
       const n = [...gal.want].filter(n => !gal.thumbs.has(n)).sort((x, y) => x - y)[0];
       if (n == null) break;
-      const blob = await frameBlob(E, n);
+      const blob = await frameBlob(E, n), tile = blob && await tileOf(blob);
       if (gal.clip !== c) break;
-      if (!blob) { gal.want.delete(n); continue; }
-      const u = URL.createObjectURL(blob); gal.thumbs.set(n, u);
+      if (!tile) { gal.want.delete(n); continue; }
+      const u = URL.createObjectURL(tile); gal.thumbs.set(n, u);
       const img = $('fgrid').querySelector(`[data-f="${n}"] img`); if (img) img.src = u;
     }
   } catch {} finally { gal.busy = false; }
 }
 
-/* full-screen frame: the exact frame (screen size at once, then full size), pinch to zoom, ◀ ▶ to step */
-const lb = { i: 0, seq: 0, raw: null, h: null };
+/* full-screen frame: the exact frame at full resolution, pinch to zoom, ◀ ▶ to step */
+const lb = { i: 0, seq: 0, raw: null };
 $('fgrid').onclick = e => { const b = e.target.closest('[data-f]'); if (b) openFrame(gal.list.indexOf(+b.dataset.f)); };
 async function openFrame(i) {
   if (i < 0 || i >= gal.list.length) return;
@@ -1434,15 +1438,8 @@ async function openFrame(i) {
     return src;
   };
   lb.raw = null;
-  const small = await frameImg(E, n, false);
-  if (seq !== lb.seq) return;
-  if (small) paint(small);
-  // full size once you stop on this frame
-  clearTimeout(lb.h);
-  lb.h = setTimeout(async () => {
-    const full = await frameImg(E, n, true);
-    if (seq === lb.seq && full) lb.raw = paint(full);
-  }, 200);
+  const img = await frameImg(E, n);
+  if (seq === lb.seq && img) lb.raw = paint(img);
 }
 function closeLb() {
   $('lb').hidden = true; lbZ.reset(); lb.seq++;
@@ -1453,7 +1450,7 @@ const lbStage = $('lbStage'), lbZ = makeZoom(lbStage, $('lbZoom'), $('lbFit'));
 panZoom(lbStage, lbZ);
 const lbStep = k => { if (lb.i + k >= 0 && lb.i + k < gal.list.length) openFrame(lb.i + k); };
 holdRepeat($('lbPrev'), () => lbStep(-1), 90); holdRepeat($('lbNext'), () => lbStep(1), 90);
-const lbFull = async () => { const n = gal.list[lb.i]; return lb.raw || grab(await frameImg(engineFor(gal.clip), n, true), galSet(gal.clip).turn || 0); };
+const lbFull = async () => { const n = gal.list[lb.i]; return lb.raw || grab(await frameImg(engineFor(gal.clip), n), galSet(gal.clip).turn || 0); };
 $('lbSave').onclick = async () => saveFile(await toBlob(withLook(await lbFull(), galSet(gal.clip))), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
 $('lbStar').onclick = async () => {
   const c = gal.clip, n = gal.list[lb.i], have = starOf(c, n);
@@ -1703,13 +1700,13 @@ function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
   const exact = shown && (med === gifClock || med.paused && shown.n === curN()) ? shown : null, src = exact ? exact.img : vid;
   const side = s && s.turn % 180 !== 0;
-  // never more pixels than the picture's own; at most about 1.2 million (4 million for a full-size frame)
-  const k = Math.min((devicePixelRatio || 1) * vZ.s, Math.sqrt((exact && exact.full ? 4e6 : 1.2e6) / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
+  // as sharp as the screen shows it, zoom included, up to the picture's own pixels (a playing video: at most about 1.2 million)
+  const k = Math.min((devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W ? glFor(vcv) : null;
   vcv.hidden = !G;
-  const key = [exact ? exact.n + (exact.full ? 'f' : '') : med.currentTime, w, h].join();
+  const key = [exact ? exact.n : med.currentTime, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
   glLook(G, src, w, h, ops || { fns: null, sp: [] });
@@ -1928,6 +1925,8 @@ async function makeVideo(look) {
       clips.push({ ...r, url: URL.createObjectURL(r.file), thumb: r.thumbBlob ? URL.createObjectURL(r.thumbBlob) : '' });
     }
     frames = (await getAll('frames')).map(f => ({ ...f, url: URL.createObjectURL(f.blob) }));
+    // frames saved before 2026-12-18b were screen size: decode them again at full resolution
+    if (!lsGet('fullFrames')) { await tx('fcache', 'readwrite', s => s.clear()); cacheUse = {}; lsSet('cacheUse', cacheUse); lsSet('fullFrames', true); }
   } catch {}
   if (!db) $('storeNote').textContent = 'This browser is not letting the app keep clips, so they will be gone when you close it. Stars and settings still try to save.';
   renderClips();

@@ -189,7 +189,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
   <div class="top">
     <div class="tt"><div class="brand">Pose<b>Reel</b> Lite</div><h1>Clips</h1></div>
     <button id="addBtn" class="pri pill" aria-label="Add clips"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add</button>
-    <input id="picker" type="file" accept="video/*,.mov,.mp4,.m4v" multiple hidden>
+    <input id="picker" type="file" accept="video/*,image/gif,.mov,.mp4,.m4v,.gif" multiple hidden>
   </div>
   <div class="scroll">
     <div id="imp" class="imp" hidden>
@@ -200,7 +200,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <div id="clipGrid" class="grid"></div>
     <div id="clipsEmpty" class="empty" hidden>
       <h2>Pick clips to watch</h2>
-      <div>Choose videos from Photos or Files. Nothing is uploaded: they stay on this phone.</div>
+      <div>Choose videos or GIFs from Photos or Files. Nothing is uploaded: they stay on this phone.</div>
       <button class="pri" id="addBtn2">Add clips</button>
     </div>
     <p class="note" id="storeNote"></p>
@@ -327,7 +327,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-17g';
+const APP_VERSION = '2026-12-18a';
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
@@ -493,16 +493,18 @@ $('picker').onchange = async e => {
       const at = k => (i + k) / total;
       const id = f.name + '|' + f.size + '|' + (f.lastModified || 0);
       if (clips.some(c => c.id === id)) continue;
-      const c = { id, name: f.name, file: f, size: f.size, added: Date.now() };
-      impShow(head, at(0.05), `Reading the video (${mb(f.size)})…`);
-      try { await probe(c); } catch (err) { failed.push(f.name + ': ' + (err && err.message || 'unknown problem')); if (c.url) URL.revokeObjectURL(c.url); continue; }
-      impShow(head, at(0.3), 'Reading the frame index…');
-      try { c.ix = await readIndex(f); c.fps = c.ix.fps; } catch {}
+      const c = { id, name: f.name, file: f, size: f.size, added: Date.now(), gif: await isGif(f).catch(() => false) };
+      impShow(head, at(0.05), `Reading the ${c.gif ? 'GIF' : 'video'} (${mb(f.size)})…`);
+      try { await (c.gif ? probeGif : probe)(c); } catch (err) { failed.push(f.name + ': ' + (err && err.message || 'unknown problem')); if (c.url) URL.revokeObjectURL(c.url); continue; }
+      if (!c.gif) {
+        impShow(head, at(0.3), 'Reading the frame index…');
+        try { c.ix = await readIndex(f); c.fps = c.ix.fps; } catch {}
+      }
       clips.unshift(c); n++;
       renderClips();
       if (db) {
         impShow(head, at(0.5), `Saving to phone storage (${mb(f.size)})…`);
-        try { await put('clips', { id, name: c.name, file: c.file, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps }); }
+        try { await put('clips', { id, name: c.name, file: c.file, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps, gif: c.gif }); }
         catch { c.unsaved = true; }
       }
       impShow(head, at(1), 'Done');
@@ -577,6 +579,14 @@ async function probe(c) {
     await seekTo(v, Math.min(0.5, (isFinite(c.dur) ? c.dur : 1) / 3));
     try { c.thumbBlob = await toBlob(grab(v, 0, 360), .8); c.thumb = c.thumbBlob ? URL.createObjectURL(c.thumbBlob) : ''; } catch {}
   } finally { dropVideo(v); }
+}
+
+// a GIF: its frames, length, size and a thumbnail of its first frame
+async function probeGif(c) {
+  const ix = c.ix = await gifIndex(c.file), cv = document.createElement('canvas');
+  Object.assign(c, { dur: ix.dur, w: ix.w, h: ix.h, fps: ix.fps });
+  await gifFrames(ix, cv, () => true);
+  try { c.thumbBlob = await toBlob(grab(cv, 0, 360), .8); c.thumb = URL.createObjectURL(c.thumbBlob); } catch {}
 }
 
 function renderClips() {
@@ -740,6 +750,103 @@ async function readIndex(file) {
   throw new Error('no video track in the file');
 }
 
+/* ---------- GIFs: their frames read here (LZW), so stepping is exact and each frame looks as browsers show it ---------- */
+const isGif = async f => fourcc(await rd(f, 0, 4), 0) === 'GIF8';
+/** A GIF's frames (where each one's data is, how it is drawn, how long it shows), in the shape readIndex gives. */
+async function gifIndex(file) {
+  const u = new Uint8Array(await file.arrayBuffer());
+  if (fourcc(u, 0) !== 'GIF8') throw new Error('not a GIF');
+  const w = u[6] | u[7] << 8, h = u[8] | u[9] << 8, frames = [];
+  const table = fl => fl & 0x80 ? 3 << ((fl & 7) + 1) : 0;
+  let p = 13 + table(u[10]), gce = null;
+  const gct = u.subarray(13, p), skip = () => { while (p < u.length && u[p]) p += u[p] + 1; p++; };
+  while (p < u.length) {
+    const b = u[p++];
+    if (b === 0x21) { if (u[p++] === 0xf9) gce = { disp: (u[p + 1] >> 2) & 7, tr: u[p + 1] & 1 ? u[p + 4] : -1, delay: u[p + 2] | u[p + 3] << 8 }; skip(); }
+    else if (b === 0x2c) {
+      const fl = u[p + 8], fr = { x: u[p] | u[p + 1] << 8, y: u[p + 2] | u[p + 3] << 8, w: u[p + 4] | u[p + 5] << 8, h: u[p + 6] | u[p + 7] << 8, il: fl & 0x40, disp: 0, tr: -1, delay: 0, ...gce };
+      p += 9; const n = table(fl); fr.pal = n ? u.subarray(p, p + n) : gct; p += n;
+      fr.min = u[p++]; fr.at = p; skip();
+      frames.push(fr); gce = null;
+    } else break; // the end (0x3b), or a broken file: keep the frames so far
+  }
+  if (!frames.length) throw new Error('no frames in the GIF');
+  // as browsers do, a delay under 0.02 s shows for 0.1 s
+  const times = new Float64Array(frames.length); let t = 0;
+  frames.forEach((f, i) => { times[i] = t; t += (f.delay < 2 ? 10 : f.delay) / 100; });
+  const gaps = frames.map(f => f.delay < 2 ? 10 : f.delay).sort((a, b) => a - b);
+  const order = frames.map((f, i) => i), key = new Uint8Array(frames.length); key[0] = 1;
+  return { gif: { u, frames }, w, h, rot: 0, scale: 1, pts: times, key, order, times, fps: 100 / gaps[gaps.length >> 1], count: frames.length, dur: t };
+}
+/** One frame's colour indexes, unpacked from its LZW data. */
+function gifPixels(u, f) {
+  const parts = []; let len = 0;
+  for (let p = f.at; p < u.length && u[p]; p += u[p] + 1) { parts.push(u.subarray(p + 1, p + 1 + u[p])); len += u[p]; }
+  const d = new Uint8Array(len); len = 0; for (const s of parts) { d.set(s, len); len += s.length; }
+  const n = f.w * f.h, out = new Uint8Array(n), pre = new Int16Array(4096), suf = new Uint8Array(4096), first = new Uint8Array(4096), stack = new Uint8Array(4097);
+  const clear = 1 << f.min, eoi = clear + 1;
+  for (let k = 0; k < clear; k++) { suf[k] = first[k] = k; }
+  let size = f.min + 1, mask = (1 << size) - 1, next = eoi + 1, old = -1, bits = 0, acc = 0, i = 0, op = 0;
+  while (op < n) {
+    while (bits < size) { if (i >= len) return out; acc |= d[i++] << bits; bits += 8; }
+    const code = acc & mask; acc >>>= size; bits -= size;
+    if (code === clear) { size = f.min + 1; mask = (1 << size) - 1; next = eoi + 1; old = -1; continue; }
+    if (code === eoi) break;
+    if (old < 0) { out[op++] = suf[code]; old = code; continue; }
+    let c = code, sp = 0;
+    if (c >= next) { stack[sp++] = first[old]; c = old; } // the code being defined right now
+    while (c > eoi) { stack[sp++] = suf[c]; c = pre[c]; }
+    stack[sp++] = c;
+    if (next < 4096) { pre[next] = old; suf[next] = c; first[next] = first[old]; if (++next > mask && size < 12) mask = (1 << ++size) - 1; }
+    while (sp && op < n) out[op++] = stack[--sp];
+    old = code;
+  }
+  return out;
+}
+/** Draw the GIF's frames in turn onto cv (each one over what the frames before it left), calling each(n) after
+    each; stops early when each returns true. */
+async function gifFrames(ix, cv, each) {
+  const { u, frames } = ix.gif, W = ix.w, H = ix.h;
+  cv.width = W; cv.height = H;
+  const img = new ImageData(W, H), px = img.data, ctx = cv.getContext('2d');
+  for (let n = 0; n < frames.length; n++) {
+    const f = frames[n], keep = f.disp === 3 ? px.slice() : null, ix8 = gifPixels(u, f), pal = f.pal;
+    for (let r = 0; r < f.h; r++) {
+      // interlaced rows come every 8th from 0, every 8th from 4, every 4th from 2, then every 2nd from 1
+      const q = f.il ? (r < (f.h + 7) >> 3 ? r * 8 : r < (f.h + 3) >> 2 ? (r - ((f.h + 7) >> 3)) * 8 + 4 : r < (f.h + 1) >> 1 ? (r - ((f.h + 3) >> 2)) * 4 + 2 : (r - ((f.h + 1) >> 1)) * 2 + 1) : r;
+      const y = f.y + q; if (y >= H) continue;
+      for (let c = 0; c < f.w; c++) {
+        const x = f.x + c, k = ix8[r * f.w + c];
+        if (x >= W || k === f.tr || k * 3 >= pal.length) continue;
+        const o = (y * W + x) * 4; px[o] = pal[k * 3]; px[o + 1] = pal[k * 3 + 1]; px[o + 2] = pal[k * 3 + 2]; px[o + 3] = 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    if (await each(n)) return;
+    if (f.disp === 2) for (let y = f.y; y < Math.min(H, f.y + f.h); y++) px.fill(0, (y * W + f.x) * 4, (y * W + Math.min(W, f.x + f.w)) * 4);
+    else if (keep) px.set(keep);
+  }
+}
+/* a GIF plays through the same controls as a video: this clock stands in for the video element */
+class GifClock extends EventTarget {
+  reset(ix) { this.pause(); Object.assign(this, { duration: ix.dur, videoWidth: ix.w, videoHeight: ix.h, t: 0, at: 0, r: 1, muted: true, seeking: false, readyState: 4, paused: true }); }
+  get currentTime() { return this.paused ? this.t : Math.min(this.duration, this.t + (performance.now() - this.at) / 1000 * this.r); }
+  set currentTime(v) { this.t = Math.max(0, Math.min(this.duration, v)); this.at = performance.now(); setTimeout(() => this.dispatchEvent(new Event('seeked'))); }
+  get playbackRate() { return this.r; }
+  set playbackRate(r) { this.t = this.currentTime; this.at = performance.now(); this.r = r; }
+  play() {
+    if (this.paused) { this.paused = false; this.at = performance.now(); this.dispatchEvent(new Event('play')); this.run(); }
+    return Promise.resolve();
+  }
+  pause() { if (this.paused === false) { this.t = this.currentTime; this.paused = true; this.dispatchEvent(new Event('pause')); } }
+  run() {
+    if (this.paused) return;
+    if (this.currentTime < this.duration) return requestAnimationFrame(() => this.run());
+    this.pause(); this.dispatchEvent(new Event('ended'));
+  }
+}
+const gifClock = new GifClock();
+
 /* the frame store: screen-size JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all */
 const CACHE_MAX = 1.5e9, CACHE_SIDE = 1280;
 let cacheUse = lsGet('cacheUse', {}); // clip id: {bytes, used}
@@ -766,9 +873,9 @@ function engineFor(c) {
   const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), mem: new Map(), busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
   E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); };
   E.ready = (async () => {
-    const ix = c.ix ||= await readIndex(c.file);
-    const sup = window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
-    if (!sup || !sup.supported) throw new Error('this phone cannot decode ' + ix.codec + ' frame by frame');
+    const ix = c.ix ||= await (c.gif ? gifIndex : readIndex)(c.file);
+    const sup = ix.gif || window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
+    if (!sup || !(ix.gif || sup.supported)) throw new Error('this phone cannot decode ' + ix.codec + ' frame by frame');
     E.ix = ix;
     // GOPs: from each key frame to the next, in decode order
     const K = []; ix.key.forEach((k, i) => k && K.push(i));
@@ -783,8 +890,10 @@ function engineFor(c) {
     E.have = new Uint8Array(ix.count);
     const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
     for (const id of keys) { const n = +String(id).split('#').pop(); if (n < ix.count && !E.have[n]) { E.have[n] = 1; E.done++; } }
-    E.dec = new VideoDecoder({ output: f => out(E, f), error: e => { E.err = e; giveUp(E); } });
-    E.dec.configure({ codec: ix.codec, description: ix.desc, optimizeForLatency: true });
+    if (!ix.gif) {
+      E.dec = new VideoDecoder({ output: f => out(E, f), error: e => { E.err = e; giveUp(E); } });
+      E.dec.configure({ codec: ix.codec, description: ix.desc, optimizeForLatency: true });
+    }
     if (cacheUse[c.id]) cacheCount(c.id, 0);
     run(E);
   })().catch(e => { E.err = e; if (eng === E) toast('Frames are not exact for this clip: ' + e.message, 6000); });
@@ -802,12 +911,13 @@ function drawUpright(f, rot, w, h, cv = canvasOf(w, h)) {
 }
 const canvasOf = (w, h) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; return cv; };
 // a decoded frame: hand it to whoever waits for it, and keep a screen-size copy
-function out(E, f) {
-  const n = E.byTs.get(f.timestamp);
-  if (n == null || E.closed) { f.close(); return; }
+// (f is a video frame, or a GIF frame's canvas with its number n)
+function out(E, f, n = E.byTs.get(f.timestamp)) {
+  if (n == null || E.closed) { f.close?.(); return; }
   const full = E.waits.get('f' + n);
   if (full) {
-    const side = E.ix.rot % 180 !== 0, cv = drawUpright(f, E.ix.rot, side ? f.displayHeight : f.displayWidth, side ? f.displayWidth : f.displayHeight);
+    const fw = f.displayWidth || f.width, fh = f.displayHeight || f.height;
+    const side = E.ix.rot % 180 !== 0, cv = drawUpright(f, E.ix.rot, side ? fh : fw, side ? fw : fh);
     E.waits.delete('f' + n); full.forEach(r => r(cv));
   }
   const small = E.waits.get(n);
@@ -825,7 +935,7 @@ function out(E, f) {
       }).finally(() => E.pend--);
     } else E.pool.push(cv);
   }
-  f.close();
+  f.close?.();
 }
 function memPut(E, n, img) {
   E.mem.delete(n); E.mem.set(n, img);
@@ -841,6 +951,7 @@ async function run(E) {
       let g = E.jobs.shift();
       if (g == null) {
         if (E.hold || document.hidden || E.noStore || !db) break;
+        if (E.pend) { await E.chain; continue; } // frames still being saved count as done
         if (E.done >= E.ix.count) break;
         if (!await cacheRoom(E.c.id)) { E.noStore = true; break; }
         while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++;
@@ -854,6 +965,14 @@ async function run(E) {
 }
 async function decodeGop(E, g) {
   const { a, b } = E.gops[g], ix = E.ix;
+  if (ix.gif) { // one pass from the first frame (each GIF frame is drawn over the ones before it)
+    const cv = E.gifCv ||= document.createElement('canvas');
+    return gifFrames(ix, cv, async n => {
+      out(E, cv, n);
+      if (E.pend > 6) await E.chain;
+      return E.closed || (!E.waits.size && E.done + E.pend >= ix.count);
+    });
+  }
   let lo = Infinity, hi = 0;
   for (let i = a; i < b; i++) { lo = Math.min(lo, ix.off[i]); hi = Math.max(hi, ix.off[i] + ix.size[i]); }
   const buf = await rd(E.c.file, lo, hi);
@@ -894,25 +1013,27 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && en
 
 /* ---------- viewer ---------- */
 const vid = $('vid'), stage = $('stage');
+let med = vid; // what plays and keeps the time: the video element, or gifClock for a GIF
+const onMedia = (ev, fn) => { vid.addEventListener(ev, fn); gifClock.addEventListener(ev, fn); };
 const vZ = makeZoom(stage, $('vZoom'), $('fitBtn'));
 let dur = 0;
 
 function openClip(c, startFrame) {
+  med.pause();
   cur = c; dur = c.dur || 0; shown = null; req = '';
   const E = engineFor(c);
   fps = c.fps || 30;
   $('vName').textContent = c.name;
-  vid.src = c.url || (c.url = URL.createObjectURL(c.file));
   vid.muted = !lsGet('sound', false);
+  $('soundBtn').hidden = !!c.gif;
   renderSound();
   closeLook();
   show('viewer');
   const s = cs();
   refreshLook();
   $('loopBtn').classList.toggle('on', s.loop);
-  vid.onerror = () => toast('Could not play this clip: ' + mediaErr(vid), 8000);
-  vid.onloadedmetadata = async () => {
-    dur = vid.duration; layout();
+  const ready = async () => {
+    dur = med.duration; layout();
     await E.ready;
     if (cur !== c) return;
     if (E.ix && c.fps !== E.ix.fps) { c.fps = E.ix.fps; persistMeta(c); }
@@ -921,10 +1042,19 @@ function openClip(c, startFrame) {
     $('tDur').textContent = fmt(dur);
     if (startFrame == null && synced() && s.at != null) startFrame = s.at;
     if (startFrame != null) goFrame(startFrame);
-    else { vid.currentTime = s.a ?? 0; play(); }
+    else { med.currentTime = s.a ?? 0; play(); }
   };
+  if (c.gif) {
+    med = gifClock; vid.onerror = vid.onloadedmetadata = null; vid.removeAttribute('src'); vid.load();
+    E.ready.then(() => { if (cur === c && E.ix) { gifClock.reset(E.ix); ready(); } });
+  } else {
+    med = vid;
+    vid.onerror = () => toast('Could not play this clip: ' + mediaErr(vid), 8000);
+    vid.onloadedmetadata = ready;
+    vid.src = c.url || (c.url = URL.createObjectURL(c.file));
+  }
 }
-$('backBtn').onclick = () => { closeLook(); vid.pause(); vid.removeAttribute('src'); vid.load(); cur = null; show('clipsView'); };
+$('backBtn').onclick = () => { closeLook(); med.pause(); vid.removeAttribute('src'); vid.load(); cur = null; show('clipsView'); };
 
 function updMeta() {
   if (!cur) return;
@@ -938,10 +1068,10 @@ function updMeta() {
 // turning the phone) the zoom stays, on the same spot of the picture
 let fitWas = null;
 function layout(e) {
-  if (!cur || !vid.videoWidth) return;
+  if (!cur || !med.videoWidth) return;
   const turn = cs().turn, side = turn % 180 !== 0;
   const W = stage.clientWidth, H = stage.clientHeight;
-  const vw = vid.videoWidth, vh = vid.videoHeight;
+  const vw = med.videoWidth, vh = med.videoHeight;
   const sw = side ? vh : vw, sh = side ? vw : vh;
   const k = Math.min(W / sw, H / sh), f = fitWas;
   if (Array.isArray(e) && f && vZ.s > 1) {
@@ -977,28 +1107,28 @@ $('speeds').onclick = e => {
 };
 function applyRate() {
   const r = cs().speed;
-  try { vid.playbackRate = r; } catch { try { vid.playbackRate = Math.max(r, 0.0625); } catch {} }
-  vid.defaultPlaybackRate = vid.playbackRate;
+  try { med.playbackRate = r; } catch { try { med.playbackRate = Math.max(r, 0.0625); } catch {} }
+  med.defaultPlaybackRate = med.playbackRate;
 }
 
 /* play / pause / loop range */
-function play() { applyRate(); vid.play().catch(() => {}); }
-function pause() { vid.pause(); }
-const playPause = () => vid.paused ? (atEnd() && (vid.currentTime = cs().a ?? 0), play()) : pause();
+function play() { applyRate(); med.play().catch(() => {}); }
+function pause() { med.pause(); }
+const playPause = () => med.paused ? (atEnd() && (med.currentTime = cs().a ?? 0), play()) : pause();
 $('playBtn').onclick = $('mPlay').onclick = playPause;
-const atEnd = () => vid.currentTime >= (cs().b ?? dur) - 0.5 / fps;
+const atEnd = () => med.currentTime >= (cs().b ?? dur) - 0.5 / fps;
 const PLAY = '<path d="M7 4l13 8-13 8z"/>', PAUSE = '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
-vid.addEventListener('play', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
-vid.addEventListener('pause', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PLAY; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Play'; tick(); keepAt(); });
+onMedia('play', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
+onMedia('pause', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PLAY; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Play'; tick(); keepAt(); });
 // the frame the player is on, so the gallery and the player stay on the same frame (Synced)
 const synced = () => lsGet('sync', true);
-function keepAt() { if (cur && vid.paused && dur) { cs().at = curN(); saveSettings(); } }
-vid.addEventListener('ended', () => { if (cs().loop) { vid.currentTime = cs().a ?? 0; play(); } });
+function keepAt() { if (cur && med.paused && dur) { cs().at = curN(); saveSettings(); } }
+onMedia('ended', () => { if (cs().loop) { med.currentTime = cs().a ?? 0; play(); } });
 function loopCheck() {
-  if (!cur || vid.paused) return;
+  if (!cur || med.paused) return;
   const s = cs(), a = s.a ?? 0, b = s.b ?? dur;
-  if ((s.a != null || s.b != null) && vid.currentTime >= b) {
-    if (s.loop) vid.currentTime = a; else { pause(); vid.currentTime = b; }
+  if ((s.a != null || s.b != null) && med.currentTime >= b) {
+    if (s.loop) med.currentTime = a; else { pause(); med.currentTime = b; }
   }
 }
 
@@ -1008,16 +1138,16 @@ function tick() {
   if (!cur) return;
   wantExact(); drawLook();
   loopCheck();
-  const t = vid.currentTime, fr = curN(), s = cs(), ln = lookName(s);
+  const t = med.currentTime, fr = curN(), s = cs(), ln = lookName(s);
   $('fill').style.width = pct(t); $('knob').style.left = pct(t);
   $('tLabel').textContent = fmt(t) + ' · f' + fr;
   $('mFrame').textContent = 'f' + fr;
-  $('hud').innerHTML = `<span class="s">${speedLabel(s.speed)}</span>${vid.paused ? ' · frame ' + fr : ''}${ln ? ` · <span class="s">${esc(ln)}</span>` : ''}`;
+  $('hud').innerHTML = `<span class="s">${speedLabel(s.speed)}</span>${med.paused ? ' · frame ' + fr : ''}${ln ? ` · <span class="s">${esc(ln)}</span>` : ''}`;
   $('starBtn').classList.toggle('on', isStarred(fr));
   updMeta();
 }
 (function loop() { tick(); requestAnimationFrame(loop); })();
-vid.addEventListener('seeked', tick);
+onMedia('seeked', tick);
 
 function renderMarks() {
   const s = cs();
@@ -1041,7 +1171,7 @@ function scrubTo(x) {
   const r = bar.getBoundingClientRect();
   goFrame(frameAt(Math.max(0, Math.min(1, (x - r.left) / r.width)) * dur));
 }
-bar.onpointerdown = e => { scrubbing = true; wasPlaying = !vid.paused; pause(); bar.setPointerCapture(e.pointerId); scrubTo(e.clientX); };
+bar.onpointerdown = e => { scrubbing = true; wasPlaying = !med.paused; pause(); bar.setPointerCapture(e.pointerId); scrubTo(e.clientX); };
 bar.onpointermove = e => { if (scrubbing) scrubTo(e.clientX); };
 bar.onpointerup = bar.onpointercancel = e => { if (!scrubbing) return; scrubbing = false; scrubTo(e.clientX); if (wasPlaying) play(); };
 
@@ -1057,18 +1187,18 @@ const frameAt = t => { const ts = times(); return ts ? frameAtIn(ts, t) : Math.m
 const lastFrame = () => { const ts = times(); return ts ? ts.length - 1 : Math.max(0, Math.ceil(dur * fps) - 1); };
 const midOf = (ts, n) => n + 1 < ts.length ? (ts[n] + ts[n + 1]) / 2 : ts[n] + 0.5 / fps;
 let pendingFrame = null;
-const curN = () => pendingFrame ?? frameAt(vid.currentTime);
+const curN = () => pendingFrame ?? frameAt(med.currentTime);
 function goFrame(n) {
   n = Math.max(0, Math.min(lastFrame(), n));
   pendingFrame = n;
   const ts = times();
-  vid.currentTime = ts ? midOf(ts, n) : (n + 0.5) / fps;
+  med.currentTime = ts ? midOf(ts, n) : (n + 0.5) / fps;
 }
 function step(k) {
   pause();
   goFrame(curN() + k);
 }
-vid.addEventListener('seeked', () => { if (!vid.seeking) { pendingFrame = null; keepAt(); } });
+onMedia('seeked', () => { if (!med.seeking) { pendingFrame = null; keepAt(); } });
 // tap = one frame, hold = glide
 function holdRepeat(btn, fn, ms = 70) {
   let h = null, iv = null;
@@ -1082,12 +1212,13 @@ holdRepeat($('mPrev'), () => step(-1)); holdRepeat($('mNext'), () => step(1));
 // the exact frame for where the player is paused: screen size, or full size when zoomed in past 1.5×
 let shown = null, req = '';
 function wantExact() {
-  if (!vid.paused || !eng || eng.c !== cur || !eng.ix) return;
-  const n = curN(), full = vZ.s > 1.5, k = n + (full ? 'f' : '');
+  const gif = med === gifClock; // a GIF is always shown from its frames, playing too
+  if (!(med.paused || gif) || !eng || eng.c !== cur || !eng.ix) return;
+  const n = curN(), full = med.paused && vZ.s > 1.5, k = n + (full ? 'f' : '');
   if (k === req || (shown && shown.n === n && (shown.full || !full))) return;
   req = k;
   const E = eng;
-  frameImg(E, n, full).then(img => { if (img && eng === E && cur === E.c && curN() === n) { shown = { n, img, full }; vDirty = true; } });
+  frameImg(E, n, full).then(img => { if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img, full }; vDirty = true; } });
 }
 
 /* the picture only zooms (two fingers) and pans (one finger, when zoomed in): no taps, so nothing happens by accident */
@@ -1122,8 +1253,8 @@ document.addEventListener('keydown', e => {
 
 /* tools */
 $('loopBtn').onclick = () => { const s = cs(); s.loop = !s.loop; saveSettings(); $('loopBtn').classList.toggle('on', s.loop); };
-$('aBtn').onclick = () => { const s = cs(); s.a = vid.currentTime; if (s.b != null && s.b <= s.a) s.b = null; saveSettings(); renderMarks(); };
-$('bBtn').onclick = () => { const s = cs(); s.b = vid.currentTime; if (s.a != null && s.a >= s.b) s.a = null; saveSettings(); renderMarks(); };
+$('aBtn').onclick = () => { const s = cs(); s.a = med.currentTime; if (s.b != null && s.b <= s.a) s.b = null; saveSettings(); renderMarks(); };
+$('bBtn').onclick = () => { const s = cs(); s.b = med.currentTime; if (s.a != null && s.a >= s.b) s.a = null; saveSettings(); renderMarks(); };
 $('clrBtn').onclick = () => { const s = cs(); s.a = s.b = null; saveSettings(); renderMarks(); };
 $('rotBtn').onclick = () => { const s = cs(); s.turn = (s.turn + 90) % 360; saveSettings(); layout(); };
 function renderSound() {
@@ -1147,7 +1278,7 @@ function grab(v, turn, maxSide) {
 }
 const toBlob = (cv, q = .95) => new Promise(r => cv.toBlob(r, 'image/jpeg', q));
 const baseName = () => cur.name.replace(/\.[^.]+$/, '');
-const settled = () => new Promise(r => vid.seeking ? vid.addEventListener('seeked', () => r(), { once: true }) : r());
+const settled = () => new Promise(r => med.seeking ? med.addEventListener('seeked', () => r(), { once: true }) : r());
 /** The player's frame n, full size and exact (the video's picture if the clip can't be decoded), turned as set. */
 async function exactStill(n) {
   const img = eng && eng.c === cur ? await frameImg(eng, n, true) : null;
@@ -1169,7 +1300,7 @@ $('starBtn').onclick = async () => {
   pause();
   const fr = curN(), have = starOf(cur, fr);
   if (have) { await removeFrame(have); toast('Star removed', 1400); }
-  else { await addStar(cur, fr, vid.currentTime, await exactStill(fr)); toast('★ Frame ' + fr, 1400); }
+  else { await addStar(cur, fr, med.currentTime, await exactStill(fr)); toast('★ Frame ' + fr, 1400); }
   renderMarks(); tick();
 };
 async function removeFrame(f) {
@@ -1570,20 +1701,20 @@ const vcv = $('vcv');
 let vDirty = true, vKey = '';
 function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
-  const exact = vid.paused && shown && shown.n === curN() ? shown : null, src = exact ? exact.img : vid;
+  const exact = shown && (med === gifClock || med.paused && shown.n === curN()) ? shown : null, src = exact ? exact.img : vid;
   const side = s && s.turn % 180 !== 0;
   // never more pixels than the picture's own; at most about 1.2 million (4 million for a full-size frame)
   const k = Math.min((devicePixelRatio || 1) * vZ.s, Math.sqrt((exact && exact.full ? 4e6 : 1.2e6) / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
-  const G = (exact || hasOps(ops)) && (exact || vid.readyState >= 2) && W ? glFor(vcv) : null;
+  const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W ? glFor(vcv) : null;
   vcv.hidden = !G;
-  const key = [exact ? exact.n + (exact.full ? 'f' : '') : vid.currentTime, w, h].join();
+  const key = [exact ? exact.n + (exact.full ? 'f' : '') : med.currentTime, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
   glLook(G, src, w, h, ops || { fns: null, sp: [] });
 }
-vid.addEventListener('seeked', () => { vDirty = true; });
+onMedia('seeked', () => { vDirty = true; });
 vid.addEventListener('loadeddata', () => { vDirty = true; });
 
 /* the Look panel (in place of the controls, so the picture stays in view) */
@@ -1591,7 +1722,7 @@ const LK = { ch: 'm', thumb: '', drag: null, last: null };
 function openLook() {
   pause();
   $('dock').hidden = true; $('lookPanel').hidden = false;
-  try { grab(vid, cs().turn, 200).toBlob(b => { if (b && !$('lookPanel').hidden) { LK.thumb = URL.createObjectURL(b); renderLook(); } }, 'image/jpeg', .8); } catch {}
+  try { grab(med === gifClock ? shown.img : vid, cs().turn, 200).toBlob(b => { if (b && !$('lookPanel').hidden) { LK.thumb = URL.createObjectURL(b); renderLook(); } }, 'image/jpeg', .8); } catch {}
   renderLook();
 }
 function closeLook() {
@@ -1691,8 +1822,10 @@ const exp = { kind: 'video', speed: 1, size: 1080, range: 'ab', blob: null, name
 const segHtml = (key, items, on) => items.map(([v, label]) => `<button data-${key}="${v}" class="${v === on ? 'on' : ''}">${label}</button>`).join('');
 const expSpan = s => exp.range === 'ab' ? [s.a ?? 0, s.b ?? dur] : [0, dur];
 function renderSave() {
+  if (cur.gif) exp.kind = 'still'; // video saving records a playing video, which a GIF isn't
   const s = cs(), hasAB = s.a != null || s.b != null, look = lookName(s), still = exp.kind === 'still';
   if (!hasAB) exp.range = 'all';
+  $('saveKind').hidden = !!cur.gif;
   const [a, b] = expSpan(s);
   for (const x of $('saveKind').children) x.classList.toggle('on', x.dataset.k === exp.kind);
   $('saveKind').children[0].textContent = 'Still (frame ' + curN() + ')';
@@ -1804,7 +1937,7 @@ async function makeVideo(look) {
     // a new version took over: reload once so the screen shows it
     let reloaded = false;
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !importing && (!cur || vid.paused)) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !importing && (!cur || med.paused)) { reloaded = true; location.reload(); } });
   }
   try { navigator.storage?.persist?.(); } catch {}
 })();

@@ -327,7 +327,11 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-18b';
+const APP_VERSION = '2026-12-20a';
+// a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
+// Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
+try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
+const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0 } : null;
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
@@ -675,9 +679,10 @@ function makeZoom(el, target, fitBtn) {
 
 /* ---------- exact frames: the clip's own index (MP4/MOV) and the phone's video decoder (WebCodecs) ----------
    Frame n is the n-th picture in display order as the file lists it, so stepping never lands a frame off.
-   The whole clip is decoded in the background, start to finish (from where you jump to, if that part isn't
-   done yet, then the gaps), and each frame is kept as a full-resolution JPEG. A frame wanted before then is
-   decoded on the spot. */
+   A video's frames are decoded around where you are, straight from the clip: the frames in a window around the
+   current one (most of it ahead, in the direction you're going) are held in memory at full resolution, and the
+   window is decoded ahead while paused. Nothing is decoded while the clip plays. A GIF's frames are read by the
+   app itself, once, and saved as full-resolution JPEGs. */
 const avcCodec = (t, d) => t + '.' + [d[1], d[2], d[3]].map(x => x.toString(16).padStart(2, '0')).join('');
 function hevcCodec(t, d) {
   const sp = d[1] >> 6, tier = (d[1] >> 5) & 1, prof = d[1] & 31, lvl = d[12];
@@ -847,7 +852,8 @@ class GifClock extends EventTarget {
 }
 const gifClock = new GifClock();
 
-/* the frame store: full-resolution JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all */
+/* GIFs keep their frames as full-resolution JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all.
+   (A video's frames are never saved: they are decoded again from the clip, which is quicker and exact.) */
 const CACHE_MAX = 1.5e9, CACHE_Q = .92;
 let cacheUse = lsGet('cacheUse', {}); // clip id: {bytes, used}
 function cacheCount(id, bytes) { const u = cacheUse[id] ||= { bytes: 0, used: 0 }; u.bytes += bytes; u.used = Date.now(); clearTimeout(cacheCount.h); cacheCount.h = setTimeout(() => lsSet('cacheUse', cacheUse), 2000); }
@@ -855,8 +861,10 @@ function cacheDrop(id) {
   delete cacheUse[id]; lsSet('cacheUse', cacheUse);
   return tx('fcache', 'readwrite', s => { s.index('clip').openKeyCursor(IDBKeyRange.only(id)).onsuccess = e => { const k = e.target.result; if (k) { s.delete(k.primaryKey); k.continue(); } }; }).catch(() => {});
 }
-// make room by clearing the clips not opened for longest (never the one open)
+// make room by clearing the clips not opened for longest (never the one open); one clip may fill at most half
+// the store, so a big one doesn't clear every other clip's frames
 async function cacheRoom(keep) {
+  if ((cacheUse[keep]?.bytes || 0) >= CACHE_MAX / 2) return false;
   let total = Object.values(cacheUse).reduce((a, u) => a + u.bytes, 0);
   for (const [id, u] of Object.entries(cacheUse).sort((a, b) => a[1].used - b[1].used)) {
     if (total < CACHE_MAX) break;
@@ -866,12 +874,14 @@ async function cacheRoom(keep) {
   return total < CACHE_MAX;
 }
 
+// decoded frames held in memory around where you are, as full-resolution bitmaps (4 bytes a pixel: a 4K frame is 33 MB)
+const MEM_BUDGET = 480e6;
 let eng = null; // the decoder for the clip being viewed (player or gallery)
 function engineFor(c) {
   if (eng && eng.c === c) return eng;
   if (eng) eng.close();
-  const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), mem: new Map(), busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
-  E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); };
+  const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), tiles: new Map(), mem: new Map(), focus: 0, dir: 1, anchor: -1, tried: new Set(), busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
+  E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); for (const bm of E.mem.values()) retire(bm); E.mem.clear(); };
   E.ready = (async () => {
     const ix = c.ix ||= await (c.gif ? gifIndex : readIndex)(c.file);
     const sup = ix.gif || window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
@@ -887,23 +897,28 @@ function engineFor(c) {
     ix.order.forEach((s, n) => { E.gops[E.gopOf[n]].frames.push(n); E.byTs.set(Math.round(ix.pts[s] * 1e6 / ix.scale), n); });
     const side = ix.rot % 180 !== 0;
     E.fw = side ? ix.h : ix.w; E.fh = side ? ix.w : ix.h; // a frame, upright
-    // how many whole frames to hold in memory (recent ones, and ones waiting to be saved): about 160 MB of each
-    E.room = Math.max(2, Math.floor(160e6 / (E.fw * E.fh * 4)));
-    E.have = new Uint8Array(ix.count);
-    const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
-    for (const id of keys) { const n = +String(id).split('#').pop(); if (n < ix.count && !E.have[n]) { E.have[n] = 1; E.done++; } }
-    if (!ix.gif) {
+    E.room = Math.max(4, Math.min(600, Math.floor(MEM_BUDGET / (E.fw * E.fh * 4))));
+    if (ix.gif) {
+      E.have = new Uint8Array(ix.count);
+      const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
+      for (const id of keys) { const n = +String(id).split('#').pop(); if (n < ix.count && !E.have[n]) { E.have[n] = 1; E.done++; } }
+      if (cacheUse[c.id]) cacheCount(c.id, 0);
+    } else {
       E.dec = new VideoDecoder({ output: f => out(E, f), error: e => { E.err = e; giveUp(E); } });
       E.dec.configure({ codec: ix.codec, description: ix.desc, optimizeForLatency: true });
     }
-    if (cacheUse[c.id]) cacheCount(c.id, 0);
     run(E);
   })().catch(e => { E.err = e; if (eng === E) toast('Frames are not exact for this clip: ' + e.message, 6000); });
   return E;
 }
 function engClose() { if (eng) { eng.close(); eng = null; } }
 // nothing more will be decoded: let everyone waiting carry on without their frame
-function giveUp(E) { for (const l of E.waits.values()) l.forEach(r => r(null)); E.waits.clear(); }
+function giveUp(E) {
+  for (const l of [...E.waits.values(), ...E.tiles.values()]) l.forEach(r => r(null));
+  E.waits.clear(); E.tiles.clear();
+}
+// a bitmap no longer kept: freed a little later, as the screen or a save may still be drawing it
+function retire(bm) { setTimeout(() => { if (!(shown && shown.img === bm)) bm.close?.(); }, 3000); }
 // draw video frame f, turned upright as the video element shows it, filling a w × h canvas
 function drawUpright(f, rot, w, h, cv = canvasOf(w, h)) {
   const x = cv.getContext('2d'), side = rot % 180 !== 0;
@@ -914,50 +929,100 @@ function drawUpright(f, rot, w, h, cv = canvasOf(w, h)) {
   return cv;
 }
 const canvasOf = (w, h) => { const cv = document.createElement('canvas'); cv.width = w; cv.height = h; return cv; };
-// a decoded frame: hand it to whoever waits for it, and save it
-// (f is a video frame, or a GIF frame's canvas with its number n)
+// the burst window: the frames kept in memory around where you are, most of them ahead in the direction you're going
+const AHEAD = .7;
+function inWindow(E, n) {
+  const a = Math.ceil(E.room * AHEAD), d = (n - E.anchor) * E.dir;
+  return E.anchor >= 0 && d > -(E.room - a) && d < a;
+}
+// a decoded frame: hand it to whoever waits for it, keep it if it is in the window, make its gallery tile, and
+// (a GIF) save it. f is a video frame, or a GIF frame's canvas with its number n
 function out(E, f, n = E.byTs.get(f.timestamp)) {
   if (n == null || E.closed) { f.close?.(); return; }
-  const wait = E.waits.get(n);
-  if (!E.have[n] || wait) {
-    const cv = drawUpright(f, E.ix.rot, E.fw, E.fh, E.pool.pop());
-    if (wait) { const copy = canvasOf(E.fw, E.fh); copy.getContext('2d').drawImage(cv, 0, 0); memPut(E, n, copy); E.waits.delete(n); wait.forEach(r => r(copy)); }
-    if (!E.have[n] && db && !E.noStore) {
-      E.pend++;
-      E.chain = E.chain.then(async () => {
-        const blob = await toBlob(cv, CACHE_Q);
-        E.pool.push(cv);
-        if (E.closed || E.have[n]) return;
-        try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.have[n] = 1; E.done++; cacheCount(E.c.id, blob.size); E.onStored?.(n); }
-        catch { if (!await cacheRoom(E.c.id)) E.noStore = true; }
-      }).finally(() => E.pend--);
-    } else E.pool.push(cv);
-  }
+  if (PERF) PERF.outs++;
+  if (E.tileWant && E.tileWant(n)) makeTile(E, f, n);
+  const wait = E.waits.get(n), store = E.ix.gif && !E.have[n] && db && !E.noStore;
+  const keep = (wait || inWindow(E, n)) && !E.mem.has(n);
+  if (wait && !keep) { E.waits.delete(n); wait.forEach(r => r(E.mem.get(n))); }
+  if (!keep && !store) { f.close?.(); return; }
+  const cv = drawUpright(f, E.ix.rot, E.fw, E.fh, E.pool.pop());
   f.close?.();
+  const bmP = keep ? createImageBitmap(cv).catch(() => null) : null;
+  E.pend++;
+  E.chain = E.chain.then(async () => {
+    const bm = bmP && await bmP;
+    if (bm) {
+      if (E.closed) retire(bm);
+      else {
+        memPut(E, n, bm);
+        const w = E.waits.get(n); if (w) { E.waits.delete(n); w.forEach(r => r(bm)); }
+      }
+    }
+    if (store && !E.closed && !E.have[n]) {
+      const blob = await toBlob(cv, CACHE_Q);
+      try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.have[n] = 1; E.done++; cacheCount(E.c.id, blob.size); }
+      catch { if (!await cacheRoom(E.c.id)) E.noStore = true; }
+    }
+  }).finally(() => { E.pend--; if (E.pool.length < 3) E.pool.push(cv); });
 }
-function memPut(E, n, img) {
-  E.mem.delete(n); E.mem.set(n, img);
-  while (E.mem.size > E.room) E.mem.delete(E.mem.keys().next().value);
+// keep frame n; over budget, the frame farthest from where you are goes (frames behind you count double)
+function memPut(E, n, bm) {
+  const old = E.mem.get(n); if (old && old !== bm) retire(old);
+  E.mem.set(n, bm);
+  while (E.mem.size > E.room) {
+    let far = -1, fd = -1;
+    for (const k of E.mem.keys()) { const d = (k - E.focus) * E.dir, cost = d >= 0 ? d : -2 * d; if (k !== n && cost > fd) { fd = cost; far = k; } }
+    if (far < 0) break;
+    retire(E.mem.get(far)); E.mem.delete(far);
+  }
+}
+// a gallery tile straight from the decoded frame: shrunk once to 640 px (a full frame per tile would fill the phone's memory)
+function makeTile(E, f, n) {
+  gal.making.add(n);
+  const k = Math.min(1, 640 / Math.max(E.fw, E.fh)), cv = drawUpright(f, E.ix.rot, Math.round(E.fw * k), Math.round(E.fh * k));
+  toBlob(cv, .85).then(b => {
+    gal.making.delete(n);
+    if (b && gal.clip === E.c) setThumb(n, URL.createObjectURL(b));
+    const w = E.tiles.get(n); if (w) { E.tiles.delete(n); w.forEach(r => r(b)); }
+  });
 }
 const gopLeft = (E, g) => E.gops[g].frames.some(n => !E.have[n]);
-// decode jobs first (newest first), then the background pass: on from the cursor, then the gaps from the start
+// a GIF's background pass: on from the cursor, then the gaps from the start, saving every frame
+async function gifNext(E) {
+  if (E.hold || document.hidden || E.noStore || !db) return null;
+  if (E.pend) await E.chain; // frames still being saved count as done
+  if (E.done >= E.ix.count) return null;
+  if (!await cacheRoom(E.c.id)) { E.noStore = true; return null; }
+  while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++;
+  if (E.cursor >= E.gops.length) { E.cursor = 0; while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++; }
+  return E.cursor < E.gops.length ? E.cursor : null;
+}
+// a video's next GOP to decode ahead of you, while paused: the window is re-centred once you have moved a quarter of it
+function ahead(E) {
+  if (E.hold || document.hidden || !med.paused || E.anchor < 0) return null;
+  if (Math.abs(E.focus - E.anchor) > E.room / 4) { E.anchor = E.focus; E.tried.clear(); }
+  const a = Math.ceil(E.room * AHEAD);
+  for (let i = 0; i < E.room; i++) {
+    const n = E.anchor + (i < a ? i : a - 1 - i) * E.dir;
+    if (n < 0 || n >= E.ix.count || E.mem.has(n)) continue;
+    const g = E.gopOf[n];
+    if (!E.tried.has(g)) { E.tried.add(g); return g; }
+  }
+  return null;
+}
+// decode jobs first (frames you're waiting for, then gallery tiles), then decoding ahead
 async function run(E) {
   if (E.busy || !E.ix) return;
   E.busy = true;
   try {
     while (!E.closed && !E.err) {
       let g = E.jobs.shift();
-      if (g == null) {
-        if (E.hold || document.hidden || E.noStore || !db) break;
-        if (E.pend) { await E.chain; continue; } // frames still being saved count as done
-        if (E.done >= E.ix.count) break;
-        if (!await cacheRoom(E.c.id)) { E.noStore = true; break; }
-        while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++;
-        if (E.cursor >= E.gops.length) { E.cursor = 0; while (E.cursor < E.gops.length && !gopLeft(E, E.cursor)) E.cursor++; }
-        if (E.cursor >= E.gops.length) break;
-        g = E.cursor;
-      }
+      if (g == null) g = E.ix.gif ? await gifNext(E) : ahead(E);
+      if (g == null) break;
+      const asked = new Set(E.tiles.keys()); // (a tile asked for once this GOP is under way may come only from the next pass)
       await decodeGop(E, g);
+      // tiles asked for in this GOP that did not come out: let the gallery move on
+      for (const n of E.gops[g].frames) { const w = E.tiles.get(n); if (w && asked.has(n) && !gal.making.has(n)) { E.tiles.delete(n); w.forEach(r => r(null)); } }
     }
   } catch (e) { E.err = e; giveUp(E); } finally { E.busy = false; }
 }
@@ -967,43 +1032,54 @@ async function decodeGop(E, g) {
     const cv = E.gifCv ||= document.createElement('canvas');
     return gifFrames(ix, cv, async n => {
       out(E, cv, n);
-      if (E.pend > E.room) await E.chain;
-      return E.closed || (!E.waits.size && E.done + E.pend >= ix.count);
+      if (E.pend > 8) await E.chain;
+      return E.closed || (!E.waits.size && !E.tiles.size && E.done + E.pend >= ix.count);
     });
   }
   let lo = Infinity, hi = 0;
   for (let i = a; i < b; i++) { lo = Math.min(lo, ix.off[i]); hi = Math.max(hi, ix.off[i] + ix.size[i]); }
   const buf = await rd(E.c.file, lo, hi);
   for (let i = a; i < b && !E.closed; i++) {
-    if (E.pend > E.room) await E.chain; // don't run far ahead of the JPEG saving
+    if (E.pend > 3) await E.chain; // don't run far ahead of turning frames into bitmaps (each waits on a full-size canvas)
     E.dec.decode(new EncodedVideoChunk({ type: i === a ? 'key' : 'delta', timestamp: Math.round(ix.pts[i] * 1e6 / ix.scale), data: buf.subarray(ix.off[i] - lo, ix.off[i] - lo + ix.size[i]) }));
   }
-  if (!E.closed) await E.dec.flush();
+  if (!E.closed) { await E.dec.flush(); await E.chain; }
 }
-/** Frame n, full resolution and upright. Resolves null if it cannot be had. */
+/** Frame n, full resolution and upright, as a bitmap. Resolves null if it cannot be had. Asking for a frame also
+ *  says where you are, so the frames around it are decoded ahead. */
 async function frameImg(E, n) {
   await E.ready;
   if (!E.ix || E.closed || n < 0 || n >= E.ix.count) return null;
-  if (E.mem.has(n)) { const img = E.mem.get(n); memPut(E, n, img); return img; }
-  if (E.have[n]) { // as a canvas: WebGL won't turn an ImageBitmap the right way up
-    try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob), img = canvasOf(bm.width, bm.height); img.getContext('2d').drawImage(bm, 0, 0); bm.close(); memPut(E, n, img); return img; } } catch {}
+  if (n !== E.focus) { E.dir = n > E.focus ? 1 : -1; E.focus = n; }
+  if (E.anchor < 0) E.anchor = n;
+  if (E.mem.has(n)) { const bm = E.mem.get(n); run(E); return bm; }
+  if (E.have && E.have[n]) {
+    try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob); memPut(E, n, bm); run(E); return bm; } } catch {}
   }
   if (E.err) return null;
   return new Promise(res => {
     (E.waits.get(n) || E.waits.set(n, []).get(n)).push(res);
     const g = E.gopOf[n];
     if (!E.jobs.includes(g)) E.jobs.unshift(g);
-    if (gopLeft(E, g)) E.cursor = g; // jumped ahead: the background pass carries on from here
+    if (E.have && gopLeft(E, g)) E.cursor = g; // a GIF, jumped ahead: the background pass carries on from here
     run(E);
   });
 }
-/** Frame n's saved JPEG (for gallery tiles), decoding it first if needed. */
-async function frameBlob(E, n) {
+/** Frame n's gallery tile (a 640 px JPEG), decoding its GOP if needed (tiles of other visible frames in it come too). */
+async function tileImg(E, n) {
   await E.ready;
-  if (!E.ix) return null;
-  if (!E.have[n]) { await frameImg(E, n); await E.chain; }
-  const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)).catch(() => null);
-  return r && r.blob;
+  if (!E.ix || E.closed || E.err) return null;
+  if (E.ix.gif) { // from the saved frame
+    if (!E.have[n]) { await frameImg(E, n); await E.chain; }
+    const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)).catch(() => null);
+    return r && r.blob && tileOf(r.blob);
+  }
+  return new Promise(res => {
+    (E.tiles.get(n) || E.tiles.set(n, []).get(n)).push(res);
+    const g = E.gopOf[n];
+    if (!E.jobs.includes(g)) E.jobs.push(g);
+    run(E);
+  });
 }
 function engHold(on) { if (!eng) return; eng.hold = on; if (!on) run(eng); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && eng) run(eng); });
@@ -1056,7 +1132,7 @@ $('backBtn').onclick = () => { closeLook(); med.pause(); vid.removeAttribute('sr
 function updMeta() {
   if (!cur) return;
   const E = eng && eng.c === cur && eng.ix ? eng : null;
-  const prog = E && E.done < E.ix.count ? `frames ${Math.floor(E.done / E.ix.count * 100)}%` : '';
+  const prog = E && E.have && E.done < E.ix.count ? `frames ${Math.floor(E.done / E.ix.count * 100)}%` : '';
   const t = [cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', cur.fps ? Math.round(cur.fps) + ' fps' : '', prog].filter(Boolean).join(' · ');
   if ($('vMeta').textContent !== t) $('vMeta').textContent = t;
 }
@@ -1131,16 +1207,22 @@ function loopCheck() {
 
 /* timeline */
 function pct(t) { return dur ? (t / dur * 100) + '%' : '0'; }
+// (each screen refresh: the page is only changed where something changed, so it isn't laid out again for nothing)
+const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+let tickWas = {};
 function tick() {
   if (!cur) return;
   wantExact(); drawLook();
   loopCheck();
-  const t = med.currentTime, fr = curN(), s = cs(), ln = lookName(s);
-  $('fill').style.width = pct(t); $('knob').style.left = pct(t);
-  $('tLabel').textContent = fmt(t) + ' · f' + fr;
-  $('mFrame').textContent = 'f' + fr;
-  $('hud').innerHTML = `<span class="s">${speedLabel(s.speed)}</span>${med.paused ? ' · frame ' + fr : ''}${ln ? ` · <span class="s">${esc(ln)}</span>` : ''}`;
-  $('starBtn').classList.toggle('on', isStarred(fr));
+  const t = med.currentTime, fr = curN(), s = cs(), ln = lookName(s), p = pct(t);
+  if (tickWas.p !== p) { $('fill').style.width = p; $('knob').style.left = p; }
+  setText($('tLabel'), fmt(t) + ' · f' + fr);
+  setText($('mFrame'), 'f' + fr);
+  const hud = `<span class="s">${speedLabel(s.speed)}</span>${med.paused ? ' · frame ' + fr : ''}${ln ? ` · <span class="s">${esc(ln)}</span>` : ''}`;
+  if (tickWas.hud !== hud) $('hud').innerHTML = hud;
+  const st = isStarred(fr);
+  if (tickWas.st !== st) $('starBtn').classList.toggle('on', st);
+  tickWas = { p, hud, st };
   updMeta();
 }
 (function loop() { tick(); requestAnimationFrame(loop); })();
@@ -1215,7 +1297,10 @@ function wantExact() {
   if (n === req || (shown && shown.n === n)) return;
   req = n;
   const E = eng;
-  frameImg(E, n).then(img => { if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img }; vDirty = true; } });
+  const t0 = performance.now();
+  frameImg(E, n).then(img => {
+    if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img }; vDirty = true; if (PERF) PERF.stepMs = performance.now() - t0; }
+  });
 }
 
 /* the picture only zooms (two fingers) and pans (one finger, when zoomed in): no taps, so nothing happens by accident */
@@ -1309,7 +1394,7 @@ async function removeFrame(f) {
 $('framesBtn').onclick = () => { pause(); keepAt(); closeLook(); const c = cur; vid.removeAttribute('src'); vid.load(); cur = null; openGallery(c); };
 
 /* ---------- frame gallery: every frame of a clip (or its A–B range) as tiles ---------- */
-const gal = { clip: null, step: 1, range: true, stars: false, list: [], thumbs: new Map(), want: new Set(), busy: false };
+const gal = { clip: null, step: 1, range: true, stars: false, list: [], thumbs: new Map(), want: new Set(), making: new Set(), busy: false };
 const galSet = c => settings[c.id] || {};
 function openGallery(c) { show('galleryView', true); setGalClip(c); }
 function renderGallery() {
@@ -1354,7 +1439,7 @@ $('gScroll').addEventListener('touchmove', e => {
 $('gScroll').addEventListener('touchend', e => { if (e.touches.length < 2) gp = null; });
 function clearThumbs() {
   for (const u of gal.thumbs.values()) URL.revokeObjectURL(u);
-  gal.thumbs.clear(); gal.want.clear();
+  gal.thumbs.clear(); gal.want.clear(); gal.making.clear();
 }
 function galRange(c) {
   const st = galSet(c), ts = eng.ix.times, last = ts.length - 1;
@@ -1397,27 +1482,31 @@ const gio = new IntersectionObserver(es => {
   for (const e of es) { const n = +e.target.dataset.f; if (e.isIntersecting) gal.want.add(n); else gal.want.delete(n); }
   pumpThumbs();
 }, { root: $('gScroll'), rootMargin: '400px 0px' });
-// a tile's picture: the saved frame shrunk to the tile (a full frame in each tile would fill the phone's memory)
+// a GIF tile's picture: its saved frame shrunk to the tile (a full frame in each tile would fill the phone's memory)
 async function tileOf(blob) {
   const bm = await createImageBitmap(blob), k = Math.min(1, 640 / Math.max(bm.width, bm.height));
   const cv = canvasOf(Math.round(bm.width * k), Math.round(bm.height * k));
   cv.getContext('2d').drawImage(bm, 0, 0, cv.width, cv.height); bm.close();
   return toBlob(cv, .85);
 }
-// tiles show the saved frames, visible ones first, in frame order (decoding them if the background pass isn't there yet)
+function setThumb(n, u) {
+  gal.thumbs.set(n, u);
+  const img = $('fgrid').querySelector(`[data-f="${n}"] img`); if (img) img.src = u;
+}
+// tiles for the visible frames, in frame order; decoding one GOP makes the tiles of every visible frame in it
 async function pumpThumbs() {
   if (gal.busy || !gal.clip) return;
   gal.busy = true;
   const c = gal.clip, E = engineFor(c);
+  E.tileWant = n => gal.clip === c && gal.want.has(n) && !gal.thumbs.has(n) && !gal.making.has(n);
   try {
     while (gal.clip === c) {
-      const n = [...gal.want].filter(n => !gal.thumbs.has(n)).sort((x, y) => x - y)[0];
+      const n = [...gal.want].filter(n => !gal.thumbs.has(n) && !gal.making.has(n)).sort((x, y) => x - y)[0];
       if (n == null) break;
-      const blob = await frameBlob(E, n), tile = blob && await tileOf(blob);
+      const tile = await tileImg(E, n);
       if (gal.clip !== c) break;
       if (!tile) { gal.want.delete(n); continue; }
-      const u = URL.createObjectURL(tile); gal.thumbs.set(n, u);
-      const img = $('fgrid').querySelector(`[data-f="${n}"] img`); if (img) img.src = u;
+      if (!gal.thumbs.has(n)) setThumb(n, URL.createObjectURL(tile));
     }
   } catch {} finally { gal.busy = false; }
 }
@@ -1547,7 +1636,14 @@ function lookName(s) {
   return [s.adj && (a ? a[0] : 'Adjusted'), ...c.map(p => p[0]), own && 'Curves'].filter(Boolean).join(' + ');
 }
 /** What a look (s.cv, s.adj) does to a picture hPx high: per-colour tone functions (or null) and unsharp masks [[sigma px, amount]]. */
+let opsWas = { key: '', ops: null };
 function lookOps(s, hPx) {
+  const key = JSON.stringify([s.cv, s.adj, Math.round(hPx)]);
+  if (opsWas.key === key) return opsWas.ops; // (the player asks on every refresh while playing)
+  opsWas = { key, ops: lookOpsOf(s, hPx) };
+  return opsWas.ops;
+}
+function lookOpsOf(s, hPx) {
   const adj = s.adj, tone = adj && ['exp', 'bri', 'con', 'sha'].some(k => adj[k]);
   const sp = [];
   if (adj && adj.def) sp.push([Math.max(0.3, DEF_SIGMA * hPx), adj.def / 100 * DEF_AMOUNT]);
@@ -1610,7 +1706,7 @@ function glFor(cv) {
   const gl = cv.getContext('webgl', { premultipliedAlpha: false, preserveDrawingBuffer: true }), G = gl && { gl, cv, rt: [], w: 0, h: 0 };
   GLS.set(cv, G);
   if (!G) return null;
-  const vs = 'attribute vec2 p;varying vec2 u;void main(){u=p*.5+.5;gl_Position=vec4(p,0.,1.);}';
+  const vs = 'attribute vec2 p;uniform float fy;varying vec2 u;void main(){u=p*.5+.5;u.y=mix(u.y,1.-u.y,fy);gl_Position=vec4(p,0.,1.);}';
   const prog = fs => {
     const pr = gl.createProgram();
     for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, 'precision highp float;varying vec2 u;uniform sampler2D s;' + fs]]) {
@@ -1653,23 +1749,31 @@ function glLook(G, src, w, h, ops) {
     });
   }
   gl.viewport(0, 0, w, h);
+  // a decoded frame is a bitmap, which WebGL uploads top row first (it ignores FLIP_Y for bitmaps): turned over in a first pass
+  const bm = typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap;
+  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !bm);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, G.src); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
-  const pass = (pr, ins, to, set) => {
+  const pass = (pr, ins, to, set, fy = 0) => {
     gl.useProgram(pr);
     ins.forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); });
     gl.uniform1i(gl.getUniformLocation(pr, 's'), 0);
+    gl.uniform1f(gl.getUniformLocation(pr, 'fy'), fy);
     if (set) set(n => gl.getUniformLocation(pr, n));
     gl.bindFramebuffer(gl.FRAMEBUFFER, to ? to.f : null);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
   const pick = (...not) => G.rt.find(r => !not.includes(r.t));
   let c = G.src;
+  if (bm) { const o = pick(); pass(G.mix, [c, c], o, u => { gl.uniform1i(u('b'), 1); gl.uniform1f(u('k'), 0); }, 1); c = o.t; }
   if (ops.fns) {
-    const tb = new Uint8Array(1024);
-    for (let i = 0; i < 256; i++) { tb[i * 4] = ops.fns.r(i / 255) * 255 + .5; tb[i * 4 + 1] = ops.fns.g(i / 255) * 255 + .5; tb[i * 4 + 2] = ops.fns.b(i / 255) * 255 + .5; tb[i * 4 + 3] = 255; }
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, G.l);
-    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, tb);
-    const o = pick(); pass(G.lut, [c, G.l], o, u => gl.uniform1i(u('l'), 1)); c = o.t;
+    if (G.lutOf !== ops.fns) { // the colour tables, made again only when the look changes
+      G.lutOf = ops.fns;
+      const tb = new Uint8Array(1024);
+      for (let i = 0; i < 256; i++) { tb[i * 4] = ops.fns.r(i / 255) * 255 + .5; tb[i * 4 + 1] = ops.fns.g(i / 255) * 255 + .5; tb[i * 4 + 2] = ops.fns.b(i / 255) * 255 + .5; tb[i * 4 + 3] = 255; }
+      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, G.l);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, tb);
+    }
+    const o = pick(c); pass(G.lut, [c, G.l], o, u => gl.uniform1i(u('l'), 1)); c = o.t;
   }
   for (const [g, k] of ops.sp) {
     const b1 = pick(c), b2 = pick(c, b1.t);
@@ -1698,7 +1802,7 @@ const vcv = $('vcv');
 let vDirty = true, vKey = '';
 function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
-  const exact = shown && (med === gifClock || med.paused && shown.n === curN()) ? shown : null, src = exact ? exact.img : vid;
+  const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null, src = exact ? exact.img : vid;
   const side = s && s.turn % 180 !== 0;
   // as sharp as the screen shows it, zoom included, up to the picture's own pixels (a playing video: at most about 1.2 million)
   const k = Math.min((devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
@@ -1914,6 +2018,26 @@ async function makeVideo(look) {
   }
 }
 
+/* ---------- the speed readout (see PERF) ---------- */
+function perfReadout() {
+  const box = document.createElement('div');
+  box.style.cssText = 'position:fixed;left:4px;top:calc(env(safe-area-inset-top) + 4px);z-index:99;background:rgba(0,0,0,.75);color:#9f9;font:11px/1.35 ui-monospace,monospace;padding:4px 6px;border-radius:6px;pointer-events:none;white-space:pre';
+  document.body.append(box);
+  let last = performance.now(), outs = 0;
+  (function watch(now) { if (now - last > 50) PERF.stalls.push(now); last = now; requestAnimationFrame(watch); })(last);
+  setInterval(() => {
+    const now = performance.now(); PERF.stalls = PERF.stalls.filter(t => now - t < 10000);
+    const E = eng && eng.ix ? eng : null, ix = E && E.ix, q = vid.getVideoPlaybackQuality?.();
+    box.textContent = [
+      ix ? `${ix.gif ? 'GIF' : ix.codec} ${E.fw}×${E.fh} · ${Math.round(ix.fps)} fps · ${ix.count} frames · ~${Math.round(ix.count / E.gops.length)} per GOP` : 'no clip open',
+      E ? `in memory ${E.mem.size}/${E.room} frames (${Math.round(E.mem.size * E.fw * E.fh * 4 / 1e6)} MB)` : '',
+      `decoding ${(PERF.outs - outs) * 2} frames/s · last step ${Math.round(PERF.stepMs)} ms`,
+      `stalls over 50 ms in 10 s: ${PERF.stalls.length}` + (q ? ` · dropped ${q.droppedVideoFrames}/${q.totalVideoFrames}` : ''),
+    ].filter(Boolean).join('\n');
+    outs = PERF.outs;
+  }, 500);
+}
+
 /* ---------- start: load saved clips and frames ---------- */
 (async () => {
   db = await idb();
@@ -1925,12 +2049,14 @@ async function makeVideo(look) {
       clips.push({ ...r, url: URL.createObjectURL(r.file), thumb: r.thumbBlob ? URL.createObjectURL(r.thumbBlob) : '' });
     }
     frames = (await getAll('frames')).map(f => ({ ...f, url: URL.createObjectURL(f.blob) }));
-    // frames saved before 2026-12-18b were screen size: decode them again at full resolution
-    if (!lsGet('fullFrames')) { await tx('fcache', 'readwrite', s => s.clear()); cacheUse = {}; lsSet('cacheUse', cacheUse); lsSet('fullFrames', true); }
+    // since 2026-12-20a only GIF frames are saved (video frames are decoded again when needed): free the space
+    if (lsGet('frameStore') !== 2) { await tx('fcache', 'readwrite', s => s.clear()); cacheUse = {}; lsSet('cacheUse', cacheUse); lsSet('frameStore', 2); }
   } catch {}
   if (!db) $('storeNote').textContent = 'This browser is not letting the app keep clips, so they will be gone when you close it. Stars and settings still try to save.';
   renderClips();
-  $('verNote').textContent = 'Version ' + APP_VERSION;
+  $('verNote').textContent = 'Version ' + APP_VERSION + (PERF ? ' · speed readout on' : '');
+  $('verNote').onclick = () => { try { localStorage.setItem('prl.perf', PERF ? '0' : '1'); } catch {} location.reload(); };
+  if (PERF) perfReadout();
   if ('serviceWorker' in navigator && location.protocol === 'https:' && !location.hostname.endsWith('claude.ai') && !location.hostname.endsWith('claudeusercontent.com')) {
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(r => r.update()).catch(() => {});
     // a new version took over: reload once so the screen shows it

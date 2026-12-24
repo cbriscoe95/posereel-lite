@@ -2038,19 +2038,24 @@ const hasOps = ops => !!ops && (!!ops.fns || ops.sp.length > 0);
 /** Draw src (a canvas or video) with the look's ops onto G's canvas, w × h pixels. False if the phone couldn't. */
 function glLook(G, src, w, h, ops) {
   const gl = G.gl;
-  if (G.w !== w || G.h !== h) {
+  const bm = typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap;
+  // Blur needs three distinct targets. A plain bitmap needs only its flip pass.
+  const count = ops.sp.length ? 3 : Number(bm) + Number(!!ops.fns);
+  if (G.w !== w || G.h !== h || G.rt.length !== count) {
     for (const r of G.rt) { gl.deleteTexture(r.t); gl.deleteFramebuffer(r.f); }
     G.cv.width = G.w = w; G.cv.height = G.h = h;
-    G.rt = [0, 1, 2, 3].map(() => {
+    G.invalid = false;
+    G.rt = Array.from({ length: count }, () => {
       const t = G.tex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
       const f = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, f);
       gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+      if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) G.invalid = true;
       return { t, f };
     });
   }
   gl.viewport(0, 0, w, h);
+  if (G.invalid) return false;
   // a decoded frame is a bitmap, which WebGL uploads top row first (it ignores FLIP_Y for bitmaps): turned over in a first pass
-  const bm = typeof ImageBitmap !== 'undefined' && src instanceof ImageBitmap;
   gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, !bm);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, G.src); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src);
   const pass = (pr, ins, to, set, fy = 0) => {
@@ -2118,10 +2123,11 @@ function drawLook() {
   const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null;
   const C = exact && s && cleanOn(cur) && eng && eng.c === cur && eng.clean, clean = C && C.n === exact.n && C.img, src = clean || (exact ? exact.img : vid);
   const side = s && s.turn % 180 !== 0;
-  // as sharp as the screen shows it, zoom included, up to the picture's own pixels (a playing video: at most about 1.2 million);
-  // all of them during a pinch, so it is drawn once and not again at every step of the zoom
-  const k = Math.min(vZ.pts.size > 1 ? Infinity : (devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
-  const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
+  // Full source detail at maximum zoom. Use a stable allocation during a pinch.
+  const sw = src.videoWidth || src.width || W, sh = src.videoHeight || src.height || H;
+  const scale = vZ.pts.size > 1 ? Infinity : (devicePixelRatio || 1) * vZ.s;
+  const k = Math.min(1, scale * Math.max(W / (sw || 1), H / (sh || 1)));
+  const w = Math.max(1, Math.round(sw * k)), h = Math.max(1, Math.round(sh * k));
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W && performance.now() >= vFail.until ? glFor(vcv) : null;
   vcv.hidden = !G; // (then the video itself shows)

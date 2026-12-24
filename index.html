@@ -136,8 +136,9 @@ svg.fillo{fill:currentColor;stroke:none}
 .sheet .sc{overflow-y:auto;padding:8px 16px 16px;display:flex;flex-direction:column;gap:12px}
 .sheet .sc label{display:block;margin:0 0 6px;color:var(--mut);font-size:13px}
 .sheet .seg button{min-height:40px}
-.switch{display:flex!important;align-items:center;gap:12px;min-height:48px;padding:0 12px;border-radius:12px;background:var(--p2);color:var(--ink)!important;font-size:14px!important;margin:0!important}
+.switch:not([hidden]){display:flex!important;align-items:center;gap:12px;min-height:48px;padding:0 12px;border-radius:12px;background:var(--p2);color:var(--ink)!important;font-size:14px!important;margin:0!important}
 .switch span{flex:1}
+.switch small{display:block;color:var(--mut);font-size:12px}
 .switch b{color:var(--acc)}
 .switch input{width:22px;height:22px;accent-color:var(--acc)}
 button.wide{min-height:52px;font-size:16px;border-radius:14px}
@@ -279,6 +280,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
   <div class="panel" id="lookPanel" hidden>
     <div class="lhead"><b>Look</b><span id="lookName"></span>
       <button id="lookBefore" aria-pressed="false">Before</button><button id="lookReset" class="ghost">Reset</button><button id="lookDone" class="pri pill">Done</button></div>
+    <label class="switch" id="cleanRow"><span>Clean<small>Averages the grain out of paused frames and stills</small></span><input type="checkbox" id="cleanSw"></label>
     <div class="lab">Adjust presets</div><div class="presets" id="adjPresets"></div>
     <div class="lab">Curves presets</div><div class="presets" id="crvPresets"></div>
     <div class="seg" id="crvCh"><button data-ch="m">RGB</button><button data-ch="r">Red</button><button data-ch="g">Green</button><button data-ch="b">Blue</button></div>
@@ -327,7 +329,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24a';
+const APP_VERSION = '2026-12-24b';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -375,7 +377,7 @@ const clips = [];          // {id, name, file, url, dur, w, h, fps, thumb(url), 
 let frames = [];           // {id, clip, frame, t, blob, url, w, h, made}
 let cur = null;            // open clip
 let fps = 30, fpsSure = false;
-let settings = lsGet('clipSettings', {}); // per clip id: {speed, a, b, turn, loop, at (synced frame), cv (curves), adj (adjust)}
+let settings = lsGet('clipSettings', {}); // per clip id: {speed, a, b, turn, loop, at (synced frame), cv (curves), adj (adjust), clean}
 const cs = () => (settings[cur.id] ||= { speed: 1, a: null, b: null, turn: 0, loop: true });
 const saveSettings = () => lsSet('clipSettings', settings);
 
@@ -877,7 +879,7 @@ function engineFor(c) {
   if (eng && eng.c === c) return eng;
   if (eng) eng.close();
   const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), tiles: new Map(), mem: new Map(), focus: 0, dir: 1, anchor: -1, tried: new Set(), busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
-  E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); for (const bm of E.mem.values()) retire(bm); E.mem.clear(); };
+  E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); dropClean(E); for (const bm of E.mem.values()) retire(bm); E.mem.clear(); };
   E.ready = (async () => {
     const ix = c.ix ||= await (c.gif ? gifIndex : readIndex)(c.file);
     const sup = ix.gif || window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
@@ -1048,6 +1050,12 @@ async function frameImg(E, n) {
   if (!E.ix || E.closed || n < 0 || n >= E.ix.count) return null;
   if (n !== E.focus) { E.dir = n > E.focus ? 1 : -1; E.focus = n; }
   if (E.anchor < 0) E.anchor = n;
+  return getFrame(E, n);
+}
+/** The same, without saying where you are. */
+async function getFrame(E, n) {
+  await E.ready;
+  if (!E.ix || E.closed || n < 0 || n >= E.ix.count) return null;
   if (E.mem.has(n)) { const bm = E.mem.get(n); run(E); return bm; }
   if (E.have && E.have[n]) {
     try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob); memPut(E, n, bm); run(E); return bm; } } catch {}
@@ -1079,6 +1087,182 @@ async function tileImg(E, n) {
 }
 function engHold(on) { if (!eng) return; eng.hold = on; if (!on) run(eng); }
 document.addEventListener('visibilitychange', () => { if (!document.hidden && eng) run(eng); });
+
+/* ---------- Clean: a paused frame with the grain averaged out ----------
+   The frames just before and after it are lined up with it and averaged: grain differs from frame to frame, the picture
+   doesn't. Nothing is made up, and where a frame can't be lined up (fast movement, something passing in front) it is left out.
+   All in WebGL 2, on 16-bit textures:
+   1. each frame's brightness, at about 400 px and at ever smaller sizes;
+   2. how every spot moves, from the smallest size up: one speed and one acceleration (U) fitted to all the frames together,
+      which holds up in grain where matching two frames doesn't (Lucas-Kanade, against the average of the lined-up frames);
+   3. how well each frame then matches (D), and the full-resolution average of those that do. */
+const CLEAN_R = 4, CLEAN_K = [0, -4, -3, -2, -1, 1, 2, 3, 4]; // frames each way; and their order in the shaders
+let cleanG = null;
+function cleanGL() {
+  if (cleanG && !cleanG.gl.isContextLost()) return cleanG;
+  const cv = canvasOf(1, 1), gl = cv.getContext('webgl2', { alpha: false, antialias: false, depth: false });
+  if (!gl || !(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'))) throw new Error('this phone can’t clean frames');
+  const prog = (fs, outs = 1) => {
+    const pr = gl.createProgram(), decl = Array.from({ length: outs }, (_, i) => `layout(location=${i}) out vec4 o${i};`).join('');
+    for (const [t, src] of [[gl.VERTEX_SHADER, 'in vec2 p;uniform float fy;out vec2 u;void main(){u=p*.5+.5;u.y=mix(u.y,1.-u.y,fy);gl_Position=vec4(p,0.,1.);}'], [gl.FRAGMENT_SHADER, 'in vec2 u;' + decl + fs]]) {
+      const sh = gl.createShader(t); gl.shaderSource(sh, '#version 300 es\nprecision highp float;precision highp sampler2D;' + src); gl.compileShader(sh); gl.attachShader(pr, sh);
+    }
+    gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
+    if (!gl.getProgramParameter(pr, gl.LINK_STATUS) && !gl.isContextLost()) throw new Error('Clean could not start');
+    return pr;
+  };
+  // the lined-up frames: M(i, at) is frame i's brightness where the spot now at `at` was; has[i] is 0 past the clip's ends
+  const N = CLEAN_K.length, all = f => CLEAN_K.map((k, i) => f(i, k)).join(''), others = f => CLEAN_K.map((k, i) => k ? f(i, k) : '').join('');
+  const frames = `uniform sampler2D ${CLEAN_K.map((_, i) => 'm' + i)},U;uniform float has[${N}];uniform vec2 px;vec2 mv(float k){vec4 f=texture(U,u);return (k*f.xy+k*k*f.zw)*px;}`;
+  const P = {
+    // half the size: 4 × 4 pixels, weighted 1 3 3 1
+    down: prog('uniform sampler2D s;uniform vec2 px;uniform vec3 lum;void main(){float a=0.;for(int y=0;y<4;y++)for(int x=0;x<4;x++){float w=(x==1||x==2?.375:.125)*(y==1||y==2?.375:.125);a+=w*dot(texture(s,u+(vec2(x,y)-1.5)*px).rgb,lum);}o0=vec4(a,0.,0.,1.);}'),
+    grow: prog('uniform sampler2D U;uniform vec4 k;void main(){o0=texture(U,u)*k;}'),
+    // the average of the lined-up frames, and how far they are from it (its smallest mipmap then says how grainy the picture is)
+    mean: prog(frames + `void main(){float v[${N}],t=0.,n=0.,e=0.;` + all((i, k) => `v[${i}]=texture(m${i},u+mv(${k}.)).r;t+=has[${i}]*v[${i}];n+=has[${i}];`) + 't/=n;' +
+      others(i => `e+=has[${i}]*min(abs(t-v[${i}])*n/(n-1.),.5);`) + 'o0=vec4(t,e/(n-1.),n,1.);}'),
+    // the least-squares sums for a better U; a frame that is far off at a spot counts for little there
+    sums: prog(frames + 'uniform sampler2D T;void main(){vec4 c=texture(T,u);vec2 g=.5*vec2(texture(T,u+vec2(px.x,0.)).r-texture(T,u-vec2(px.x,0.)).r,texture(T,u+vec2(0.,px.y)).r-texture(T,u-vec2(0.,px.y)).r);float s=1.2*max(.019,1.25*textureLod(T,u,20.).g),e,q;vec3 a=vec3(0.);vec4 b=vec4(0.);' +
+      others((i, k) => `e=(c.r-texture(m${i},u+mv(${k}.)).r)*c.b/(c.b-1.);q=has[${i}]/(1.+e*e/(s*s));a+=q*${k * k}.*vec3(g.x*g.x,g.x*g.y,g.y*g.y);b+=q*e*vec4(${k}.*g,${k * k}.*g);`) + 'o0=vec4(a,1.);o1=b;}', 2),
+    blur: prog('uniform sampler2D a,b;uniform vec2 d;uniform float sg;void main(){vec4 x=vec4(0.),y=x;float w=0.;for(int i=0;i<10;i++){float r=float(i)*2.+.5,g=exp(-.5*r*r/(sg*sg));x+=g*(texture(a,u+d*r)+texture(a,u-d*r));y+=g*(texture(b,u+d*r)+texture(b,u-d*r));w+=2.*g;}o0=x/w;o1=y/w;}', 2),
+    // m: the sums of k² and k⁴; it stays within lim of what the smaller size found (U0)
+    solve: prog('uniform sampler2D a,b,U,U0;uniform vec2 m;uniform float lim;void main(){vec3 A=texture(a,u).rgb+vec3(1,0,1)*.0012*m.x;vec4 B=texture(b,u),z=texture(U0,u);float D=A.x*A.z-A.y*A.y;vec4 f=texture(U,u)+vec4((A.z*B.x-A.y*B.y)/D,(A.x*B.y-A.y*B.x)/D,vec2(A.z*B.z-A.y*B.w,A.x*B.w-A.y*B.z)/D*m.x/m.y);' +
+      `vec4 l=vec4(lim,lim,vec2(lim/${CLEAN_R}.));o0=z+clamp(f-z,-l,l);}`),
+    diff: prog(frames + 'void main(){float d[8];for(int i=0;i<8;i++)d[i]=0.;for(int y=-1;y<2;y++)for(int x=-1;x<2;x++){vec2 o=u+vec2(x,y)*px;float r=texture(m0,o).r;' +
+      others((i, k) => `d[${i - 1}]+=texture(m${i},o+mv(${k}.)).r-r;`) + '}for(int i=0;i<8;i++)d[i]=has[i+1]>0.?d[i]:9.;o0=min(abs(vec4(d[0],d[1],d[2],d[3]))/9.,.5);o1=min(abs(vec4(d[4],d[5],d[6],d[7]))/9.,.5);}', 2),
+    // one full-size frame, lined up (Catmull-Rom, so it stays sharp) and weighted; which: its place in D; k = 0: the frame itself.
+    // The best-matching frame (A and B hold all their D) tells what grain alone does, so a cut or a blurred frame can't raise the bar
+    add: prog(`uniform sampler2D s,U,D,A,B;uniform vec4 which;uniform float k;uniform vec2 px,sz;
+      vec3 cub(vec2 q){vec2 a=q*sz-.5,i=floor(a),f=a-i,w0=f*(-.5+f*(1.-.5*f)),w1=1.+f*f*(-2.5+1.5*f),w2=f*(.5+f*(2.-1.5*f)),w3=f*f*(-.5+.5*f),w=w1+w2,c0=(i-.5)/sz,c1=(i+.5+w2/w)/sz,c3=(i+2.5)/sz;
+        return (texture(s,vec2(c0.x,c0.y)).rgb*w0.x+texture(s,vec2(c1.x,c0.y)).rgb*w.x+texture(s,vec2(c3.x,c0.y)).rgb*w3.x)*w0.y+(texture(s,vec2(c0.x,c1.y)).rgb*w0.x+texture(s,vec2(c1.x,c1.y)).rgb*w.x+texture(s,vec2(c3.x,c1.y)).rgb*w3.x)*w.y+(texture(s,vec2(c0.x,c3.y)).rgb*w0.x+texture(s,vec2(c1.x,c3.y)).rgb*w.x+texture(s,vec2(c3.x,c3.y)).rgb*w3.x)*w3.y;}
+      void main(){if(k==0.){o0=vec4(texture(s,u).rgb,1.);return;}vec4 f=texture(U,u);vec2 q=u+(k*f.xy+k*k*f.zw)*px;vec4 g=min(textureLod(A,u,20.),textureLod(B,u,20.));float t=max(.019,1.25*min(min(g.x,g.y),min(g.z,g.w))),w=clamp(2.-dot(texture(D,u),which)/(2.4*t),0.,1.);
+        if(q!=clamp(q,0.,1.))w=0.;o0=vec4(cub(q)*w,w);}`),
+    // the average, with a grain of its own far below what shows, so smooth shadows don't turn into bands
+    done: prog('uniform sampler2D s;void main(){vec4 c=texture(s,u);vec2 q=gl_FragCoord.xy;o0=vec4(c.rgb/c.a+(fract(52.9829189*fract(dot(q,vec2(.06711056,.00583715))))-.5)/255.,1.);}'),
+  };
+  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+  gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+  gl.blendFunc(gl.ONE, gl.ONE);
+  return cleanG = { gl, cv, P, fb: gl.createFramebuffer() };
+}
+/** Frame n of E cleaned, as a full-resolution bitmap. live() turning false stops it (it then returns null). */
+async function cleanFrame(E, n, live) {
+  const imgs = await Promise.all(CLEAN_K.map(k => getFrame(E, n + k)));
+  if (!live() || !imgs[0]) return null;
+  const G = cleanGL(), { gl, cv, P, fb } = G, W = E.fw, H = E.fh, made = [];
+  const has = imgs.map(im => im && im.width ? 1 : 0), sum = p => CLEAN_K.reduce((a, k, i) => a + has[i] * k ** p, 0);
+  if (sum(0) < 3) return null; // nothing to average
+  const tex = (w, h, half, mips) => {
+    const t = { t: gl.createTexture(), w, h }; made.push(t.t);
+    gl.bindTexture(gl.TEXTURE_2D, t.t);
+    gl.texStorage2D(gl.TEXTURE_2D, mips ? Math.floor(Math.log2(Math.max(w, h))) + 1 : 1, half ? gl.RGBA16F : gl.RGBA8, w, h);
+    for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, mips ? gl.LINEAR_MIPMAP_NEAREST : gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+    return t;
+  };
+  // draw with program pr: ins = its textures by name, nums = its numbers, onto the textures `to` (none: the canvas)
+  const pass = (pr, ins, nums, ...to) => {
+    gl.useProgram(pr);
+    Object.entries(ins).forEach(([k, t], i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.t); gl.uniform1i(gl.getUniformLocation(pr, k), i); });
+    for (const k in nums) { const v = [].concat(nums[k]); gl[k === 'has' ? 'uniform1fv' : `uniform${v.length}fv`](gl.getUniformLocation(pr, k), v); }
+    gl.uniform1f(gl.getUniformLocation(pr, 'fy'), to.length ? 0 : 1);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, to.length ? fb : null);
+    if (to.length) {
+      for (let i = 0; i < 2; i++) gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0 + i, gl.TEXTURE_2D, to[i] ? to[i].t : null, 0);
+      gl.drawBuffers(to.map((_, i) => gl.COLOR_ATTACHMENT0 + i));
+    }
+    gl.viewport(0, 0, to[0] ? to[0].w : cv.width, to[0] ? to[0].h : cv.height);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  };
+  const mip = (...ts) => ts.forEach(t => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.t); gl.generateMipmap(gl.TEXTURE_2D); });
+  const load = im => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.t); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, im); };
+  const breathe = () => new Promise(r => setTimeout(r)); // let taps and the screen through between frames
+  const src = tex(W, H);
+  try {
+    // 1. sizes: level l is 1 / 2^l of the frame; those from lo to hi are used
+    const side = Math.min(W, H), lo = Math.max(0, Math.round(Math.log2(side / 400))), hi = Math.max(lo, Math.floor(Math.log2(side / 40)));
+    const size = l => [Math.max(1, W >> l), Math.max(1, H >> l)], M = [], tmp = [];
+    for (let l = 1; l < lo; l++) tmp[l] = tex(...size(l), 1);
+    for (let i = 0; i < imgs.length; i++) {
+      if (!has[i]) { M.push(M[0]); continue; }
+      load(imgs[i]);
+      let from = src, lum = [3.4016, 11.4432, 1.1552]; // (brightness, 0..16)
+      const L = [];
+      for (let l = lo ? 1 : 0; l <= hi; l++) {
+        const to = l < lo ? tmp[l] : L[l] = tex(...size(l), 1);
+        if (l) pass(P.down, { s: from }, { px: [1 / from.w, 1 / from.h], lum }, to);
+        else pass(P.down, { s: from }, { px: [0, 0], lum }, to);
+        from = to; lum = [1, 0, 0];
+      }
+      M.push(L);
+      await breathe(); if (!live()) return null;
+    }
+    // a cut near this frame: leave out the frames past it (where the smallest picture jumps far more than between the others)
+    const [sw, sh] = size(hi), small = M.map((L, i) => {
+      if (!has[i]) return null;
+      const px = new Float32Array(sw * sh * 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, L[hi].t, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+      gl.readPixels(0, 0, sw, sh, gl.RGBA, gl.FLOAT, px); return px;
+    });
+    const step = CLEAN_K.map((k, i) => { // how much frame k differs from the one next to it, on the way to this frame
+      const a = small[i], b = k && small[CLEAN_K.indexOf(k - Math.sign(k))]; if (!a || !b) return Infinity;
+      let d = 0; for (let j = 0; j < a.length; j += 4) d += Math.abs(a[j] - b[j]); return d * 4 / a.length;
+    });
+    const jump = Math.max(.15, 5 * Math.min(...step));
+    for (const dir of [-1, 1]) for (let k = 1, cut = false; k <= CLEAN_R; k++) { const i = CLEAN_K.indexOf(k * dir); cut ||= step[i] > jump; if (cut) has[i] = 0; }
+    if (sum(0) < 3) return null;
+    // 2. the movement
+    let U = tex(1, 1, 1); pass(P.grow, { U: src }, { k: [0, 0, 0, 0] }, U);
+    for (let l = hi; l >= lo; l--) {
+      const [w, h] = size(l), px = [1 / w, 1 / h], ms = Object.fromEntries(M.map((L, i) => ['m' + i, L[l]]));
+      const kx = w / U.w, ky = h / U.h, U0 = tex(w, h, 1), T = tex(w, h, 1, 1), a = tex(w, h, 1), b = tex(w, h, 1), a2 = tex(w, h, 1), b2 = tex(w, h, 1);
+      const r = Math.min(8, Math.max(2, Math.min(w, h) >> 3)), sg = Math.sqrt(((2 * r + 1) ** 2 - 1) / 6);
+      pass(P.grow, { U }, { k: [kx, ky, kx, ky] }, U0);
+      const V = [tex(w, h, 1), tex(w, h, 1)]; U = U0;
+      for (let it = 0; it < 4; it++) {
+        pass(P.mean, { ...ms, U }, { has, px }, T); mip(T);
+        pass(P.sums, { ...ms, U, T }, { has, px }, a, b);
+        pass(P.blur, { a, b }, { d: [px[0], 0], sg }, a2, b2);
+        pass(P.blur, { a: a2, b: b2 }, { d: [0, px[1]], sg }, a, b);
+        pass(P.solve, { a, b, U, U0 }, { m: [sum(2), sum(4)], lim: (l === hi ? 4 : .7) / CLEAN_R }, V[it % 2]);
+        U = V[it % 2];
+      }
+      await breathe(); if (!live()) return null;
+    }
+    // 3. the average
+    const px = [1 / U.w, 1 / U.h], D = [tex(U.w, U.h, 1, 1), tex(U.w, U.h, 1, 1)], acc = tex(W, H, 1);
+    pass(P.diff, { ...Object.fromEntries(M.map((L, i) => ['m' + i, L[lo]])), U }, { has, px }, ...D); mip(...D);
+    for (let i = 0; i < imgs.length; i++) {
+      if (!has[i]) continue;
+      load(imgs[i]);
+      if (i) gl.enable(gl.BLEND);
+      pass(P.add, { s: src, U, D: D[i > 4 ? 1 : 0], A: D[0], B: D[1] }, { which: [0, 1, 2, 3].map(j => +(j === (i + 3) % 4)), k: CLEAN_K[i], px, sz: [W, H] }, acc);
+      gl.disable(gl.BLEND);
+      await breathe(); if (!live()) return null;
+    }
+    cv.width = W; cv.height = H;
+    pass(P.done, { s: acc }, {});
+    if (gl.isContextLost()) throw new Error('the phone ran out of memory for this');
+    return await createImageBitmap(cv);
+  } finally {
+    made.forEach(t => gl.deleteTexture(t));
+    cv.width = cv.height = 1;
+  }
+}
+// the cleaned frame is kept until another one is asked for
+function dropClean(E) { if (E.clean && E.clean.img) retire(E.clean.img); E.clean = null; }
+/** Frame n cleaned (null if it can't be); asking for another frame stops this one. */
+function cleanOf(E, n) {
+  if (E.clean && E.clean.n === n) return E.clean.p;
+  dropClean(E);
+  const C = E.clean = { n, img: null, done: false }, live = () => E.clean === C && !E.closed;
+  C.p = cleanFrame(E, n, live).catch(e => { if (live()) toast('Could not clean this frame: ' + e.message, 5000); return null; }).then(img => {
+    if (!live()) { img?.close(); return null; }
+    C.img = img; C.done = true; vDirty = true;
+    return img;
+  });
+  return C.p;
+}
 
 /* ---------- viewer ---------- */
 const vid = $('vid'), stage = $('stage');
@@ -1129,7 +1313,8 @@ function updMeta() {
   if (!cur) return;
   const E = eng && eng.c === cur && eng.ix ? eng : null;
   const prog = E && E.have && E.done < E.ix.count ? `frames ${Math.floor(E.done / E.ix.count * 100)}%` : '';
-  const t = [cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', cur.fps ? Math.round(cur.fps) + ' fps' : '', prog].filter(Boolean).join(' · ');
+  const C = E && cleanOn(cur) && med.paused && E.clean;
+  const t = [cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', cur.fps ? Math.round(cur.fps) + ' fps' : '', prog, C && (C.img ? 'clean' : C.done ? '' : 'cleaning…')].filter(Boolean).join(' · ');
   if ($('vMeta').textContent !== t) $('vMeta').textContent = t;
 }
 
@@ -1208,7 +1393,7 @@ const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
 let tickWas = {};
 function tick() {
   if (!cur) return;
-  wantExact(); drawLook();
+  wantExact(); wantClean(); drawLook();
   loopCheck();
   const t = med.currentTime, fr = curN(), s = cs(), ln = lookName(s), p = pct(t);
   if (tickWas.p !== p) { $('fill').style.width = p; $('knob').style.left = p; }
@@ -1299,6 +1484,17 @@ function wantExact() {
   });
 }
 
+// with Clean on, the frame you stop on is cleaned; moving on before it's ready stops it
+let stopped = { n: -1, t: 0 };
+const cleanOn = c => !c.gif && !!(settings[c.id] || {}).clean;
+function wantClean() {
+  const E = eng;
+  if (!E || E.c !== cur || $('viewer').hidden || !$('lb').hidden) return;
+  const n = cleanOn(cur) && med.paused && shown && shown.n === curN() ? shown.n : -1;
+  if (n !== stopped.n) { stopped = { n, t: performance.now() }; if (E.clean && !E.clean.done && E.clean.n !== n) dropClean(E); }
+  if (n >= 0 && performance.now() - stopped.t > 250) cleanOf(E, n);
+}
+
 /* hide the controls: only a slim strip with ◀ play ▶ and show stays */
 function setMini(on) {
   lsSet('mini', on);
@@ -1344,9 +1540,9 @@ function grab(v, turn, maxSide) {
 const toBlob = (cv, q = .95) => new Promise(r => cv.toBlob(r, 'image/jpeg', q));
 const baseName = () => cur.name.replace(/\.[^.]+$/, '');
 const settled = () => new Promise(r => med.seeking ? med.addEventListener('seeked', () => r(), { once: true }) : r());
-/** The player's frame n, full size and exact (the video's picture if the clip can't be decoded), turned as set. */
-async function exactStill(n) {
-  const img = eng && eng.c === cur ? await frameImg(eng, n) : null;
+/** The player's frame n, full size and exact (the video's picture if the clip can't be decoded), turned as set; cleaned if asked. */
+async function exactStill(n, clean) {
+  const raw = eng && eng.c === cur ? await frameImg(eng, n) : null, img = raw && clean && await cleanOf(eng, n) || raw;
   if (!img) await settled();
   return grab(img || vid, cs().turn);
 }
@@ -1525,7 +1721,16 @@ async function openFrame(i) {
   };
   lb.raw = null;
   const img = await frameImg(E, n);
-  if (seq === lb.seq && img) lb.raw = paint(img);
+  if (seq !== lb.seq || !img) return;
+  lb.raw = paint(img);
+  if (!cleanOn(c)) return;
+  await new Promise(r => setTimeout(r, 250)); // (stepping on)
+  if (seq !== lb.seq) return;
+  $('lbName').textContent = 'Frame ' + n + ' · cleaning…';
+  const clean = await cleanOf(E, n);
+  if (seq !== lb.seq) return;
+  $('lbName').textContent = 'Frame ' + n + (clean ? ' · clean' : '');
+  if (clean) paint(clean);
 }
 function closeLb() {
   $('lb').hidden = true; lbZ.reset(); lb.seq++;
@@ -1536,7 +1741,11 @@ const lbStage = $('lbStage'), lbZ = makeZoom(lbStage, $('lbZoom'), $('lbFit'));
 const lbStep = k => { if (lb.i + k >= 0 && lb.i + k < gal.list.length) openFrame(lb.i + k); };
 holdRepeat($('lbPrev'), () => lbStep(-1), 90); holdRepeat($('lbNext'), () => lbStep(1), 90);
 const lbFull = async () => { const n = gal.list[lb.i]; return lb.raw || grab(await frameImg(engineFor(gal.clip), n), galSet(gal.clip).turn || 0); };
-$('lbSave').onclick = async () => saveFile(await toBlob(withLook(await lbFull(), galSet(gal.clip))), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
+async function lbPic() { // what is saved: cleaned if Clean is on (waiting for it if need be)
+  const c = gal.clip, img = cleanOn(c) && await cleanOf(engineFor(c), gal.list[lb.i]);
+  return img ? grab(img, galSet(c).turn || 0) : lbFull();
+}
+$('lbSave').onclick = async () => saveFile(await toBlob(withLook(await lbPic(), galSet(gal.clip))), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
 $('lbStar').onclick = async () => {
   const c = gal.clip, n = gal.list[lb.i], have = starOf(c, n);
   if (have) await removeFrame(have); else await addStar(c, n, eng.ix.times[n], await lbFull());
@@ -1816,7 +2025,8 @@ const vcv = $('vcv');
 let vDirty = true, vKey = '';
 function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
-  const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null, src = exact ? exact.img : vid;
+  const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null;
+  const C = exact && s && cleanOn(cur) && eng && eng.c === cur && eng.clean, clean = C && C.n === exact.n && C.img, src = clean || (exact ? exact.img : vid);
   const side = s && s.turn % 180 !== 0;
   // as sharp as the screen shows it, zoom included, up to the picture's own pixels (a playing video: at most about 1.2 million);
   // all of them during a pinch, so it is drawn once and not again at every step of the zoom
@@ -1825,7 +2035,7 @@ function drawLook() {
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W ? glFor(vcv) : null;
   vcv.hidden = !G;
-  const key = [exact ? exact.n : med.currentTime, w, h].join();
+  const key = [exact ? exact.n + (clean ? 'c' : '') : med.currentTime, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
   glLook(G, src, w, h, ops || { fns: null, sp: [] });
@@ -1853,6 +2063,7 @@ function renderLook() {
   const tile = (p, i, on, k, look) => `<button data-${k}="${i}" class="${on ? 'on' : ''}" aria-pressed="${on}"><img alt=""${LK.thumb ? ` src="${LK.thumb}" style="filter:${lookFilter(look, k + i, 66)}"` : ''}>${p[0]}</button>`;
   $('adjPresets').innerHTML = ADJ_PRESETS.map((p, i) => tile(p, i, same(s.adj, p[1]), 'pa', { adj: p[1] })).join('');
   $('crvPresets').innerHTML = CRV_PRESETS.map((p, i) => tile(p, i, crvOn(s, p), 'pc', { cv: p[1] })).join('');
+  $('cleanRow').hidden = !!cur.gif; $('cleanSw').checked = !!s.clean;
   for (const b of $('crvCh').children) b.classList.toggle('on', b.dataset.ch === LK.ch);
   $('lookBefore').classList.toggle('on', lookOff); $('lookBefore').ariaPressed = lookOff;
   drawCurve(); refreshLook(); tick();
@@ -1861,7 +2072,8 @@ function lookChanged() { lookOff = false; saveSettings(); renderLook(); }
 $('lookBtn').onclick = openLook;
 $('lookDone').onclick = closeLook;
 $('lookBefore').onclick = () => { lookOff = !lookOff; renderLook(); };
-$('lookReset').onclick = () => { const s = cs(); delete s.cv; delete s.adj; lookChanged(); };
+$('lookReset').onclick = () => { const s = cs(); delete s.cv; delete s.adj; delete s.clean; lookChanged(); };
+$('cleanSw').onchange = e => { const s = cs(); if (e.target.checked) s.clean = true; else delete s.clean; lookChanged(); };
 // an Adjust preset sets the sliders; a Curves preset goes onto the curves (as on desktop); tap it again to take it off
 $('adjPresets').onclick = e => {
   const b = e.target.closest('[data-pa]'); if (!b) return;
@@ -1953,7 +2165,7 @@ function renderSave() {
   $('expSizes').innerHTML = segHtml('ez', sizes.map(x => [x, x + 'p' + (x === full ? ' (full)' : '')]), exp.size);
   $('expLookRow').hidden = !look; $('expLookName').textContent = look;
   const len = (b - a) / exp.speed;
-  $('expInfo').textContent = still ? 'A full-size JPEG of the frame on screen.' : `Makes a ${len.toFixed(1)} s video. The phone plays it through once to record it, so keep the app open for about ${Math.ceil(len)} s.`;
+  $('expInfo').textContent = still ? `A full-size JPEG of the frame on screen${cleanOn(cur) ? ', cleaned' : ''}.` : `Makes a ${len.toFixed(1)} s video. The phone plays it through once to record it, so keep the app open for about ${Math.ceil(len)} s.`;
   if (!exp.busy) { $('expGo').disabled = false; $('expGo').textContent = still ? 'Save still' : exp.blob ? 'Save video' : 'Make video'; }
 }
 $('saveBtn').onclick = async () => {
@@ -1972,7 +2184,13 @@ let expAbort = null;
 $('expClose').onclick = () => { expAbort?.(); $('saveSheet').hidden = true; };
 $('expGo').onclick = async () => {
   const s = cs(), look = $('expLook').checked ? s : null;
-  if (exp.kind === 'still') { const n = curN(); saveFile(await toBlob(withLook(await exactStill(n), look, true)), `${baseName()} f${n}.jpg`); return; }
+  if (exp.kind === 'still') {
+    const n = curN(), clean = cleanOn(cur);
+    if (clean) { $('expGo').disabled = true; $('expGo').textContent = 'Cleaning…'; }
+    const still = await exactStill(n, clean);
+    if (clean) renderSave();
+    saveFile(await toBlob(withLook(still, look, true)), `${baseName()} f${n}.jpg`); return;
+  }
   if (exp.blob) { saveFile(exp.blob, exp.name); return; }
   if (recMime() === null || !HTMLCanvasElement.prototype.captureStream) { toast('This browser cannot make videos'); return; }
   makeVideo(look);

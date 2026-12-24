@@ -329,11 +329,11 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24b';
+const APP_VERSION = '2026-12-24c';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
-const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0 } : null;
+const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0, lost: 0 } : null;
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
@@ -1211,7 +1211,8 @@ async function cleanFrame(E, n, live) {
     const jump = Math.max(.15, 5 * Math.min(...step));
     for (const dir of [-1, 1]) for (let k = 1, cut = false; k <= CLEAN_R; k++) { const i = CLEAN_K.indexOf(k * dir); cut ||= step[i] > jump; if (cut) has[i] = 0; }
     if (sum(0) < 3) return null;
-    // 2. the movement
+    // 2. the movement (a size's own textures go once it is done)
+    const keep = new Set(M.flatMap(L => L.map(t => t.t)));
     let U = tex(1, 1, 1); pass(P.grow, { U: src }, { k: [0, 0, 0, 0] }, U);
     for (let l = hi; l >= lo; l--) {
       const [w, h] = size(l), px = [1 / w, 1 / h], ms = Object.fromEntries(M.map((L, i) => ['m' + i, L[l]]));
@@ -1227,6 +1228,7 @@ async function cleanFrame(E, n, live) {
         pass(P.solve, { a, b, U, U0 }, { m: [sum(2), sum(4)], lim: (l === hi ? 4 : .7) / CLEAN_R }, V[it % 2]);
         U = V[it % 2];
       }
+      made.filter(t => t !== src.t && t !== U.t && !keep.has(t)).forEach(t => { gl.deleteTexture(t); made.splice(made.indexOf(t), 1); });
       await breathe(); if (!live()) return null;
     }
     // 3. the average
@@ -1242,7 +1244,7 @@ async function cleanFrame(E, n, live) {
     }
     cv.width = W; cv.height = H;
     pass(P.done, { s: acc }, {});
-    if (gl.isContextLost()) throw new Error('the phone ran out of memory for this');
+    if (gl.isContextLost() || gl.getError() === gl.OUT_OF_MEMORY) { cleanG = null; throw new Error('the phone ran out of memory for it'); }
     return await createImageBitmap(cv);
   } finally {
     made.forEach(t => gl.deleteTexture(t));
@@ -1958,7 +1960,7 @@ function glFor(cv) {
   return G;
 }
 const hasOps = ops => !!ops && (!!ops.fns || ops.sp.length > 0);
-/** Draw src (a canvas or video) with the look's ops onto G's canvas, w × h pixels. */
+/** Draw src (a canvas or video) with the look's ops onto G's canvas, w × h pixels. False if the phone couldn't. */
 function glLook(G, src, w, h, ops) {
   const gl = G.gl;
   if (G.w !== w || G.h !== h) {
@@ -2007,22 +2009,31 @@ function glLook(G, src, w, h, ops) {
     c = o.t;
   }
   pass(G.mix, [c, c], null, u => { gl.uniform1i(u('b'), 1); gl.uniform1f(u('k'), 0); });
+  return !gl.isContextLost() && !(bm && gl.getError() === gl.OUT_OF_MEMORY); // (asking for errors waits for the graphics chip, so not while a video plays)
+}
+/* The phone can take a page's graphics memory away (another app needs it, or this one used too much): what is drawn from
+   then on is black. The canvas can't be used again, so it is let go here and a new one takes its place. */
+function glDrop(cv) {
+  const G = GLS.get(cv); GLS.delete(cv);
+  if (G && !G.gl.isContextLost()) G.gl.getExtension('WEBGL_lose_context')?.loseContext(); // (gives its memory back now)
+  if (PERF) PERF.lost++;
 }
 /** The picture on canvas src with look s (a clip's settings), on src itself (inPlace) or on a new canvas. */
 let offCv = null;
 function withLook(src, s, inPlace) {
   const w = src.width, h = src.height, ops = s && (s.cv || s.adj) ? lookOps(s, h) : null;
-  const G = hasOps(ops) ? glFor(offCv ||= document.createElement('canvas')) : null;
-  if (!G) return src;
-  glLook(G, src, w, h, ops);
+  if (!hasOps(ops)) return src;
+  let G = glFor(offCv ||= document.createElement('canvas'));
+  if (G && !glLook(G, src, w, h, ops)) { glDrop(offCv); G = glFor(offCv = document.createElement('canvas')); if (G && !glLook(G, src, w, h, ops)) G = null; }
+  if (!G) { toast('The phone is out of graphics memory, so the look is missing here'); return src; }
   let out = src;
   if (!inPlace) { out = document.createElement('canvas'); out.width = w; out.height = h; }
   const x = out.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(G.cv, 0, 0);
   return out;
 }
 /* the player: a canvas over the video with the look, and while paused the exact decoded frame */
-const vcv = $('vcv');
-let vDirty = true, vKey = '';
+let vcv = $('vcv'), vDirty = true, vKey = '';
+let vFail = { n: 0, until: 0 }; // times in a row it couldn't be drawn, and when to try again
 function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
   const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null;
@@ -2033,12 +2044,21 @@ function drawLook() {
   const k = Math.min(vZ.pts.size > 1 ? Infinity : (devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
-  const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W ? glFor(vcv) : null;
-  vcv.hidden = !G;
+  const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W && performance.now() >= vFail.until ? glFor(vcv) : null;
+  vcv.hidden = !G; // (then the video itself shows)
+  if (G && G.gl.isContextLost()) return lookLost();
   const key = [exact ? exact.n + (clean ? 'c' : '') : med.currentTime, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
-  glLook(G, src, w, h, ops || { fns: null, sp: [] });
+  if (glLook(G, src, w, h, ops || { fns: null, sp: [] })) vFail.n = 0; else lookLost();
+}
+// a new canvas for the player, fewer frames in memory, and another try (at once, then after ever longer waits)
+function lookLost() {
+  const cv = vcv.cloneNode(); cv.hidden = true;
+  glDrop(vcv); vcv.replaceWith(cv); vcv = cv; vDirty = true;
+  vFail.until = performance.now() + 500 * vFail.n++;
+  const E = eng;
+  if (E && E.ix && !E.ix.gif) { E.room = Math.max(10, E.room >> 1); if (E.mem.has(E.focus)) memPut(E, E.focus, E.mem.get(E.focus)); }
 }
 onMedia('seeked', () => { vDirty = true; });
 vid.addEventListener('loadeddata', () => { vDirty = true; });
@@ -2265,6 +2285,7 @@ function perfReadout() {
       ix ? `${ix.gif ? 'GIF' : ix.codec} ${E.fw}×${E.fh} · ${Math.round(ix.fps)} fps · ${ix.count} frames · ~${Math.round(ix.count / E.gops.length)} per GOP` : 'no clip open',
       E ? `in memory ${E.mem.size}/${E.room} frames (${Math.round(E.mem.size * E.fw * E.fh * 4 / 1e6)} MB)` : '',
       `decoding ${(PERF.outs - outs) * 2} frames/s · last step ${Math.round(PERF.stepMs)} ms`,
+      `graphics lost: ${PERF.lost}`,
       `stalls over 50 ms in 10 s: ${PERF.stalls.length}` + (q ? ` · dropped ${q.droppedVideoFrames}/${q.totalVideoFrames}` : ''),
     ].filter(Boolean).join('\n');
     outs = PERF.outs;

@@ -1742,7 +1742,7 @@ function renderGallery() {
   if (gal.clip && clips.includes(gal.clip)) setGalClip(gal.clip); else showPick();
 }
 function showPick() {
-  clearThumbs(); gal.clip = null;
+  gio.disconnect(); clearThumbs(); gal.clip = null; $('fgrid').style.padding = '0';
   $('gbar').hidden = $('gHead').hidden = $('gCountRow').hidden = true; $('fgrid').innerHTML = ''; $('gNote').textContent = '';
   $('gPick').hidden = !clips.length;
   $('gClips').innerHTML = clips.map((c, i) => `<button class="tile" data-gi="${i}">${c.thumb ? `<img src="${c.thumb}" alt="">` : '<div class="ph"></div>'}<div class="cap"><span>${esc(c.name)}</span><small>${fmt(c.dur).replace(/\.\d+$/, '')}</small></div></button>`).join('');
@@ -1750,6 +1750,7 @@ function showPick() {
 $('gClips').onclick = e => { const t = e.target.closest('[data-gi]'); if (t) setGalClip(clips[+t.dataset.gi]); };
 $('gClip').onclick = showPick;
 async function setGalClip(c) {
+  gio.disconnect(); gal.starred = null;
   if (gal.clip !== c) { clearThumbs(); gal.clip = c; gal.stars = false; }
   const E = engineFor(c);
   $('gPick').hidden = true; $('fgrid').innerHTML = ''; $('gNote').textContent = 'Reading the clip…';
@@ -1772,10 +1773,13 @@ function setCols(n) {
 const tileAt = (x, y) => [...$('fgrid').children].find(el => { const r = el.getBoundingClientRect(); return r.bottom >= y && r.right >= x; });
 function sizeTiles(n, el, y) {
   const a = el && el.getBoundingClientRect();
-  setCols(n);
-  if (!el) return;
-  const b = el.getBoundingClientRect();
-  $('gScroll').scrollTop += b.top + (y - a.top) / a.height * b.height - y;
+  setCols(n); mountRows(true);
+  if (el) {
+    const i = gal.list.indexOf(+el.dataset.f);
+    const scroll = $('gScroll'), h = rowHeight(n);
+    scroll.scrollTop = Math.floor(i / n) * h + (y - a.top) / a.height * (h - 3) - y + scroll.getBoundingClientRect().top + 6;
+  }
+  mountRows(true);
 }
 $('gSize').onclick = e => {
   const b = e.target.closest('[data-c]'); if (!b) return;
@@ -1820,15 +1824,42 @@ function renderFrames(focus) {
   const at = galSet(c).at;
   $('gCount').innerHTML = list.length + ' frames · ' + Math.round(eng.ix.fps) + ' fps' + (synced() && at != null ? ` · on frame <b>${at}</b>` : '');
   if (gal.stars && !list.length) $('gNote').textContent = 'No starred frames in this clip yet. Tap ★ on a frame to star it.';
-  $('fgrid').innerHTML = list.map(n => `<button data-f="${n}" class="${starOf(c, n) ? 'st' : ''}"><img alt=""${gal.thumbs.has(n) ? ` src="${gal.thumbs.get(n)}"` : ''}><span>${n}</span></button>`).join('');
-  gal.want.clear();
-  for (const el of $('fgrid').children) gio.observe(el);
-  if (focus != null && list.length) {
-    const near = list.reduce((b, x) => Math.abs(x - focus) < Math.abs(b - focus) ? x : b, list[0]);
-    const el = $('fgrid').querySelector(`[data-f="${near}"]`);
-    if (el) { el.classList.add('cur'); requestAnimationFrame(() => el.scrollIntoView({ block: 'nearest' })); }
-  } else $('gScroll').scrollTop = 0;
+  gal.highlight = focus == null || !list.length ? null :
+    list.reduce((best, n) => Math.abs(n - focus) < Math.abs(best - focus) ? n : best, list[0]);
+  gal.starred = new Set(frames.filter(f => f.clip === c.id).map(f => f.frame));
+  mountRows(true);
+  const sc = $('gScroll'), cols = galCols(), h = rowHeight(cols);
+  if (gal.highlight == null) sc.scrollTop = 0;
+  else {
+    const top = Math.floor(list.indexOf(gal.highlight) / cols) * h;
+    if (top < sc.scrollTop || top + h > sc.scrollTop + sc.clientHeight)
+      sc.scrollTop = Math.max(0, top - (sc.clientHeight - h) / 2);
+  }
+  mountRows();
 }
+// CSS uses a 3px grid gap and a 3:4 tile. Padding stands in for unmounted rows.
+const rowHeight = cols => ($('fgrid').clientWidth - 3 * (cols - 1)) / cols * 4 / 3 + 3;
+function mountRows(force = false) {
+  const grid = $('fgrid'), sc = $('gScroll');
+  if (!gal.clip || !grid.clientWidth || $('gbar').hidden || !gal.starred) return;
+  const cols = galCols(), h = rowHeight(cols), rows = Math.ceil(gal.list.length / cols);
+  const first = Math.min(Math.max(0, rows - 1), Math.max(0, Math.floor((sc.scrollTop - 2 * sc.clientHeight) / h)));
+  const end = Math.min(rows, Math.ceil((sc.scrollTop + 3 * sc.clientHeight) / h));
+  const key = [first, end, h, cols].join();
+  if (!force && gal.window === key) return;
+  gal.window = key;
+  const focused = grid.contains(document.activeElement) && document.activeElement.dataset.f;
+  gio.disconnect(); gio.takeRecords(); gal.want.clear();
+  grid.style.paddingTop = first * h + 'px';
+  grid.style.paddingBottom = (rows - end) * h + 'px';
+  grid.innerHTML = gal.list.slice(first * cols, end * cols).map(n =>
+    `<button data-f="${n}" class="${gal.starred.has(n) ? 'st' : ''} ${gal.highlight === n ? 'cur' : ''}"><img alt=""${gal.thumbs.has(n) ? ` src="${gal.thumbs.get(n)}"` : ''}><span>${n}</span></button>`).join('');
+  for (const el of grid.children) gio.observe(el);
+  if (focused) grid.querySelector(`[data-f="${focused}"]`)?.focus({ preventScroll: true });
+  refreshLook();
+}
+$('gScroll').addEventListener('scroll', () => mountRows(), { passive: true });
+new ResizeObserver(() => mountRows()).observe($('gScroll'));
 $('gStep').onclick = e => { const b = e.target.closest('[data-k]'); if (!b) return; gal.step = +b.dataset.k; renderFrames(); };
 $('gRange').onclick = () => { gal.range = !gal.range; renderFrames(); };
 $('gStars').onclick = () => { gal.stars = !gal.stars; renderFrames(); };
@@ -1844,7 +1875,18 @@ async function tileOf(blob) {
   return toBlob(cv, .85);
 }
 function setThumb(n, u) {
+  if (gal.thumbs.has(n)) URL.revokeObjectURL(gal.thumbs.get(n));
   gal.thumbs.set(n, u);
+  // Keep at most 160 extra thumbnails beyond the mounted window.
+  const grid = $('fgrid');
+  if (gal.thumbs.size > 160 + grid.childElementCount) {
+    const mounted = new Set([...grid.children].map(el => +el.dataset.f));
+    for (const [id, url] of gal.thumbs) {
+      if (mounted.has(id)) continue;
+      URL.revokeObjectURL(url); gal.thumbs.delete(id);
+      if (gal.thumbs.size <= 128 + mounted.size) break;
+    }
+  }
   const img = $('fgrid').querySelector(`[data-f="${n}"] img`); if (img) img.src = u;
 }
 // tiles for the visible frames, in frame order; decoding one GOP makes the tiles of every visible frame in it
@@ -1862,14 +1904,15 @@ async function pumpThumbs() {
       if (!tile) { gal.want.delete(n); continue; }
       if (!gal.thumbs.has(n)) setThumb(n, URL.createObjectURL(tile));
     }
-  } catch {} finally { gal.busy = false; }
+  } catch {} finally { gal.busy = false; if (gal.clip !== c) pumpThumbs(); }
 }
 
 /* full-screen frame: the exact frame at full resolution, pinch to zoom, ◀ ▶ to step */
-const lb = { i: 0, seq: 0, raw: null };
+const lb = { i: 0, seq: 0 };
 $('fgrid').onclick = e => { const b = e.target.closest('[data-f]'); if (b) openFrame(gal.list.indexOf(+b.dataset.f)); };
 async function openFrame(i) {
   if (i < 0 || i >= gal.list.length) return;
+  if (eng?.clean && !eng.clean.done) dropClean(eng);
   lb.i = i; const c = gal.clip, n = gal.list[i], seq = ++lb.seq, E = engineFor(c);
   if (synced()) { (settings[c.id] ||= { speed: 1, a: null, b: null, turn: 0, loop: true }).at = n; saveSettings(); }
   $('lb').hidden = false;
@@ -1880,10 +1923,10 @@ async function openFrame(i) {
     cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(withLook(src, galSet(c)), 0, 0);
     return src;
   };
-  lb.raw = null;
+  $('lbCv').width = 1;
   const img = await frameImg(E, n);
   if (seq !== lb.seq || !img) return;
-  lb.raw = paint(img);
+  paint(img);
   if (!cleanOn(c)) return;
   await new Promise(r => setTimeout(r, 250)); // (stepping on)
   if (seq !== lb.seq) return;
@@ -1895,23 +1938,34 @@ async function openFrame(i) {
 }
 function closeLb() {
   $('lb').hidden = true; lbZ.reset(); lb.seq++;
+  $('lbCv').width = 1;
+  if (eng) dropClean(eng);
   renderFrames(gal.list[lb.i]);
 }
 $('lbClose').onclick = closeLb;
 const lbStage = $('lbStage'), lbZ = makeZoom(lbStage, $('lbZoom'), $('lbFit'));
 const lbStep = k => { if (lb.i + k >= 0 && lb.i + k < gal.list.length) openFrame(lb.i + k); };
 holdRepeat($('lbPrev'), () => lbStep(-1), 90); holdRepeat($('lbNext'), () => lbStep(1), 90);
-const lbFull = async () => { const n = gal.list[lb.i]; return lb.raw || grab(await frameImg(engineFor(gal.clip), n), galSet(gal.clip).turn || 0); };
-async function lbPic() { // what is saved: cleaned if Clean is on (waiting for it if need be)
-  const c = gal.clip, img = cleanOn(c) && await cleanOf(engineFor(c), gal.list[lb.i]);
-  return img ? grab(img, galSet(c).turn || 0) : lbFull();
+async function galleryCapture(star) {
+  const c = gal.clip, n = gal.list[lb.i], E = eng, seq = lb.seq;
+  const settings = galSet(c), turn = settings.turn || 0;
+  const existing = star && starOf(c, n);
+  if (existing) await removeFrame(existing);
+  else {
+    const img = !star && cleanOn(c) ? await cleanOf(E, n) : await frameImg(E, n);
+    if (!img?.width) { toast('Frame unavailable. Please retry.'); return; }
+    const raw = grab(img, turn);
+    if (star) {
+      if (!starOf(c, n)) await addStar(c, n, E.ix.times[n], raw);
+    } else {
+      const blob = await toBlob(withLook(raw, settings));
+      return saveFile(blob, `${c.name.replace(/\.[^.]+$/, '')} f${n}.jpg`);
+    }
+  }
+  if (seq === lb.seq) $('lbStar').classList.toggle('on', !existing);
 }
-$('lbSave').onclick = async () => saveFile(await toBlob(withLook(await lbPic(), galSet(gal.clip))), `${gal.clip.name.replace(/\.[^.]+$/, '')} f${gal.list[lb.i]}.jpg`);
-$('lbStar').onclick = async () => {
-  const c = gal.clip, n = gal.list[lb.i], have = starOf(c, n);
-  if (have) await removeFrame(have); else await addStar(c, n, eng.ix.times[n], await lbFull());
-  $('lbStar').classList.toggle('on', !have);
-};
+$('lbSave').onclick = () => galleryCapture(false);
+$('lbStar').onclick = () => galleryCapture(true);
 $('lbOpen').onclick = () => { const c = gal.clip, n = gal.list[lb.i]; closeLb(); openClip(c, n); };
 async function persistMeta(c) {
   if (!db) return;

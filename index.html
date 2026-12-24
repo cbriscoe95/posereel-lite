@@ -87,10 +87,26 @@ h3:first-child{margin-top:0}
 .strip{position:absolute;z-index:3;left:50%;bottom:calc(var(--sb) + 8px);transform:translateX(-50%);display:flex;align-items:center;gap:2px;padding:2px;border-radius:24px;background:rgba(18,20,24,.75)}
 .strip button{width:44px;height:44px;padding:0;border:0;border-radius:22px;background:transparent;color:#fff}
 .strip span{min-width:44px;white-space:nowrap;text-align:center;font-size:12px;color:#c4c9d1;font-variant-numeric:tabular-nums}
+.strip .slOn.on{background:var(--acc-bg);color:var(--acc)}
+/* the look slider over the strip: only this bar takes touches, the picture around it still zooms and pans */
+.lookBar{position:absolute;z-index:3;left:calc(var(--sl) + 8px);right:calc(var(--sr) + 8px);bottom:calc(var(--sb) + 62px);max-width:460px;margin:0 auto;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+.lookBar>*{pointer-events:auto}
+.lookBar .slRow{display:flex;align-items:center;gap:4px;padding:2px 4px;border-radius:24px;background:rgba(18,20,24,.78);touch-action:none}
+.lookBar .slName{width:116px;border:0;background:transparent;border-radius:22px;font-size:14px;font-weight:600;padding:0 8px 0 12px;justify-content:space-between}
+.lookBar .slName svg{width:14px;height:14px}
+.lookBar .slTrack{flex:1;height:48px;position:relative;touch-action:none;outline-offset:-4px}
+.lookBar .slTrack i{position:absolute;top:21px;height:6px;border-radius:3px;left:12px;right:12px;background:#4a515c}
+.lookBar .slTrack .f{right:auto;background:var(--acc)}
+.lookBar .slTrack .k{right:auto;top:12px;width:24px;height:24px;margin-left:-12px;border-radius:12px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.6)}
+.lookBar .slVal{width:50px;text-align:right;padding-right:10px;font-size:14px;font-weight:600;font-variant-numeric:tabular-nums}
+.lookBar .slPick{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px;padding:6px;border-radius:18px;background:rgba(18,20,24,.92)}
+.lookBar .slPick button{border:0;background:var(--p2);font-size:14px;font-weight:600;padding:0 4px}
+.lookBar .slPick button.on{background:var(--acc-bg)}
+#viewer:not(.mini) .lookBar{display:none}
 svg.fillo{fill:currentColor;stroke:none}
 #viewer:not(.mini) #mini,#lb:not(.mini) #lbShow,.mini .vtop,.mini #dock,.mini #lookPanel,.mini #hud{display:none!important}
-.mini .fit{bottom:calc(var(--sb) + 60px)}
-#lb .fit{bottom:calc(var(--sb) + 60px)}
+.mini .fit,#lb .fit{bottom:calc(var(--sb) + 60px)}
+.mini.sliding .fit,#lb.sliding .fit{bottom:calc(var(--sb) + 122px)}
 .panel{background:var(--p1);border-top:1px solid var(--line);padding:8px calc(var(--sr) + 12px) calc(var(--sb) + 10px) calc(var(--sl) + 12px);display:flex;flex-direction:column;gap:10px}
 .bar{position:relative;height:36px;touch-action:none;margin:0 6px}
 .bar .track{position:absolute;left:0;right:0;top:15px;height:6px;border-radius:3px;background:var(--line)}
@@ -127,6 +143,14 @@ svg.fillo{fill:currentColor;stroke:none}
 .presets img{display:block;width:60px;height:66px;object-fit:cover;border-radius:10px;background:#000}
 .presets button.on{color:var(--acc)}
 .presets button.on img{box-shadow:0 0 0 2px var(--acc)}
+.sets{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:0 -12px;padding:2px 12px}
+.sets::-webkit-scrollbar{display:none}
+.sets button{flex:none;flex-direction:column;gap:0;border-radius:12px;background:var(--p2);font-size:13px;font-weight:600;line-height:1.25}
+.sets small{font-size:12px;font-weight:500;color:var(--mut);font-variant-numeric:tabular-nums}
+.sets .on small{color:inherit}
+#crvBox{position:relative}
+#crvTxt{position:absolute;left:18px;top:14px;pointer-events:none;font-size:14px;font-weight:650;font-variant-numeric:tabular-nums}
+#crvTxt small{display:block;font-size:12px;font-weight:400;color:var(--mut)}
 #crv{display:block;width:100%;height:150px;border-radius:10px;background:#0e1013;border:1px solid var(--line);touch-action:none}
 /* sheets */
 .sheet{position:fixed;inset:0;background:rgba(0,0,0,.6);display:flex;align-items:flex-end;justify-content:center;z-index:20}
@@ -252,11 +276,13 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <button id="fitBtn" class="fit" hidden>Fit</button>
     <div id="hud"></div>
   </div>
+  <div class="lookBar" id="vBar" hidden></div>
   <div class="strip" id="mini">
     <button id="mPrev" aria-label="Previous frame"><svg class="i" viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6z"/></svg></button>
     <button id="mPlay" aria-label="Play"><svg class="i fillo" viewBox="0 0 24 24" id="mPlayIco"><path d="M7 4l13 8-13 8z"/></svg></button>
     <button id="mNext" aria-label="Next frame"><svg class="i" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z"/></svg></button>
     <span id="mFrame"></span>
+    <button class="slOn" aria-label="Look slider"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/></svg></button>
     <button id="mShow" aria-label="Show the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   </div>
   <div class="panel" id="dock">
@@ -286,8 +312,8 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <label class="switch" id="cleanRow"><span>Clean<small>Averages the grain out of paused frames, stills and short A–B loops</small></span><input type="checkbox" id="cleanSw"></label>
     <div class="lab">Adjust presets</div><div class="presets" id="adjPresets"></div>
     <div class="lab">Curves presets</div><div class="presets" id="crvPresets"></div>
-    <div class="seg" id="crvCh"><button data-ch="m">RGB</button><button data-ch="r">Red</button><button data-ch="g">Green</button><button data-ch="b">Blue</button></div>
-    <canvas id="crv" aria-label="Tone curve: tap to add a point, drag to move it, double-tap or drag it off to remove it"></canvas>
+    <div class="sets" id="lookSets"></div>
+    <div id="crvBox"><canvas id="crv"></canvas><div id="crvTxt"></div></div>
   </div>
 </section>
 
@@ -320,10 +346,12 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <div class="zoomer" id="lbZoom"><canvas id="lbCv"></canvas></div>
     <button id="lbFit" class="fit" hidden>Fit</button>
   </div>
+  <div class="lookBar" id="lbBar" hidden></div>
   <div class="strip">
     <button id="lbPrev" aria-label="Previous frame"><svg class="i" viewBox="0 0 24 24"><path d="M6 5v14M18 6l-9 6 9 6z"/></svg></button>
     <span id="lbFrame"></span>
     <button id="lbNext" aria-label="Next frame"><svg class="i" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z"/></svg></button>
+    <button class="slOn" aria-label="Look slider"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h9M19 8h1M4 16h1M11 16h9"/><circle cx="16" cy="8" r="2.5"/><circle cx="8" cy="16" r="2.5"/></svg></button>
     <button id="lbShow" aria-label="Show the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   </div>
 </div>
@@ -332,7 +360,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24d';
+const APP_VERSION = '2026-12-24e';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -380,7 +408,8 @@ const clips = [];          // {id, name, file, url, dur, w, h, fps, thumb(url), 
 let frames = [];           // {id, clip, frame, t, blob, url, w, h, made}
 let cur = null;            // open clip
 let fps = 30, fpsSure = false;
-let settings = lsGet('clipSettings', {}); // per clip id: {speed, a, b, turn, loop, at (synced frame), cv (curves), adj (adjust), clean}
+let settings = lsGet('clipSettings', {}); // per clip id: {speed, a, b, turn, loop, at (synced frame), cv (curves), adj (Adjust preset), str (their strength, 100 if absent),
+// own (your own exposure, contrast... on top), clean}
 const cs = () => (settings[cur.id] ||= { speed: 1, a: null, b: null, turn: 0, loop: true });
 const saveSettings = () => lsSet('clipSettings', settings);
 
@@ -1307,6 +1336,7 @@ function openClip(c, startFrame) {
   closeLook();
   show('viewer');
   const s = cs();
+  vBar.draw();
   refreshLook();
   $('loopBtn').classList.toggle('on', s.loop);
   const ready = async () => {
@@ -1606,10 +1636,10 @@ $('loopClean').onclick = () => {
 function setMini(on) {
   lsSet('mini', on);
   $('viewer').classList.toggle('mini', on); $('lb').classList.toggle('mini', on);
+  vBar.close(); vBar.draw();
 }
 $('hideBtn').onclick = $('lbHide').onclick = () => setMini(true);
 $('mShow').onclick = $('lbShow').onclick = () => setMini(false);
-setMini(lsGet('mini', false));
 
 /* keyboard (for testing on a computer) */
 document.addEventListener('keydown', e => {
@@ -1812,21 +1842,21 @@ async function pumpThumbs() {
 }
 
 /* full-screen frame: the exact frame at full resolution, pinch to zoom, ◀ ▶ to step */
-const lb = { i: 0, seq: 0, raw: null };
+const lb = { i: 0, seq: 0, raw: null, pic: null }; // raw: the frame, pic: what is shown (the frame, or it cleaned), both without the look
 $('fgrid').onclick = e => { const b = e.target.closest('[data-f]'); if (b) openFrame(gal.list.indexOf(+b.dataset.f)); };
 async function openFrame(i) {
   if (i < 0 || i >= gal.list.length) return;
   lb.i = i; const c = gal.clip, n = gal.list[i], seq = ++lb.seq, E = engineFor(c);
   if (synced()) { (settings[c.id] ||= { speed: 1, a: null, b: null, turn: 0, loop: true }).at = n; saveSettings(); }
-  $('lb').hidden = false;
+  $('lb').hidden = false; lbBar.draw();
   $('lbName').textContent = 'Frame ' + n; $('lbFrame').textContent = 'f' + n;
   $('lbStar').classList.toggle('on', !!starOf(c, n));
   const paint = img => {
     const src = grab(img, galSet(c).turn || 0), cv = $('lbCv');
-    cv.width = src.width; cv.height = src.height; cv.getContext('2d').drawImage(withLook(src, galSet(c)), 0, 0);
+    cv.width = src.width; cv.height = src.height; lb.pic = src; lbPaint();
     return src;
   };
-  lb.raw = null;
+  lb.raw = lb.pic = null;
   const img = await frameImg(E, n);
   if (seq !== lb.seq || !img) return;
   lb.raw = paint(img);
@@ -1839,8 +1869,14 @@ async function openFrame(i) {
   $('lbName').textContent = 'Frame ' + n + (clean ? ' · clean' : '');
   if (clean) paint(clean);
 }
+/** Draw the shown picture with the look, on the canvas it already has (so dragging the slider takes no new memory). */
+function lbPaint() {
+  const cv = $('lbCv');
+  if (!lb.pic) return;
+  cv.getContext('2d').drawImage(lb.pic, 0, 0); withLook(cv, galSet(gal.clip), true);
+}
 function closeLb() {
-  $('lb').hidden = true; lbZ.reset(); lb.seq++;
+  $('lb').hidden = true; lb.raw = lb.pic = null; lbBar.close(); refreshLook(); lbZ.reset(); lb.seq++;
   renderFrames(gal.list[lb.i]);
 }
 $('lbClose').onclick = closeLb;
@@ -1913,11 +1949,12 @@ function toneFn(a) {
     return clamp(x, 0, 1);
   };
 }
-/** { r, g, b }: each colour's combined curve (the sliders' tone, its own curve, then the master). */
-function channelFns(cv, adj) {
+/** { r, g, b }: each colour's combined curve (the sliders' tone, its own curve, then the master), the curves at strength k. */
+function channelFns(cv, adj, k = 1) {
   cv = cv || {};
-  const fm = cv.m ? curveFn(cv.m) : x => x, ft = adj ? toneFn(adj) : x => x, out = {};
-  for (const ch of ['r', 'g', 'b']) { const fc = cv[ch] ? curveFn(cv[ch]) : x => x; out[ch] = x => fm(fc(ft(x))); }
+  const at = pts => { const f = pts ? curveFn(pts) : x => x; return !pts || k === 1 ? f : x => x + (f(x) - x) * k; };
+  const fm = at(cv.m), ft = adj ? toneFn(adj) : x => x, out = {};
+  for (const ch of ['r', 'g', 'b']) { const fc = at(cv[ch]); out[ch] = x => fm(fc(ft(x))); }
   return out;
 }
 const DEF_SIGMA = 0.012, DEF_AMOUNT = 1.0, SHP_SIGMA = 0.0008, SHP_AMOUNT = 1.5;
@@ -1940,11 +1977,13 @@ const CRV_PRESETS = [
 ];
 const same = (x, y) => JSON.stringify(x) === JSON.stringify(y);
 const crvOn = (s, p) => !!s.cv && Object.keys(p[1]).every(ch => same(s.cv[ch], p[1][ch]));
+const hasLook = s => !!s && !!(s.cv || s.adj || s.own);
+const strOf = s => s.str ?? 100;
 function lookName(s) {
-  if (!s || (!s.cv && !s.adj)) return '';
+  if (!hasLook(s)) return '';
   const a = ADJ_PRESETS.find(p => same(p[1], s.adj)), c = CRV_PRESETS.filter(p => crvOn(s, p));
   const own = s.cv && Object.keys(s.cv).some(ch => !c.some(p => ch in p[1])); // a channel no preset explains
-  return [s.adj && (a ? a[0] : 'Adjusted'), ...c.map(p => p[0]), own && 'Curves'].filter(Boolean).join(' + ');
+  return [s.adj && (a ? a[0] : 'Adjusted'), ...c.map(p => p[0]), own && 'Curves', s.own && 'Adjusted'].filter(Boolean).join(' + ');
 }
 /* The shadow lift: a pixel's red, green and blue are multiplied by a gain that goes by how bright the whole pixel is, so
    skin and clothing keep their colour (lifting each colour on its own turns dark skin grey). A colour far brighter than
@@ -1952,30 +1991,38 @@ function lookName(s) {
    exactly the desktop app's Shadows curve. LUM: how much each colour counts in the brightness. */
 const LUM = [.4, .4, .2], OWN = .8;
 const shadowGain = ({ k, ev }) => y => 1 + k * (1 - Math.min(1, y * ev)) ** 3;
-/** What a look (s.cv, s.adj) does to a picture hPx high: the shadow lift (or null), then per-colour tone functions (or null),
+/** The settings a look comes to: its Adjust preset at its strength, with your own (s.own) on top. */
+function adjOf(s) {
+  if (!s.own && strOf(s) === 100) return s.adj;
+  const out = {}, p = s.adj || {}, own = s.own || {};
+  for (const [q, lo, hi] of [['exp', -3, 3], ['bri', -100, 100], ['con', -100, 100], ['sha', -100, 100], ['def', 0, 100], ['shp', 0, 100]])
+    out[q] = clamp((p[q] || 0) * strOf(s) / 100 + (own[q] || 0), lo, hi);
+  return out;
+}
+/** What a look (s.cv, s.adj, s.str, s.own) does to a picture hPx high: the shadow lift (or null), then per-colour tone functions (or null),
     then unsharp masks [[sigma px, amount]]. */
 let opsWas = { key: '', ops: null };
 function lookOps(s, hPx) {
-  const key = JSON.stringify([s.cv, s.adj, Math.round(hPx)]);
+  const key = JSON.stringify([s.cv, s.adj, s.str, s.own, Math.round(hPx)]);
   if (opsWas.key === key) return opsWas.ops; // (the player asks on every refresh while playing)
   opsWas = { key, ops: lookOpsOf(s, hPx) };
   return opsWas.ops;
 }
 function lookOpsOf(s, hPx) {
-  const adj = s.adj, tone = adj && ['exp', 'bri', 'con'].some(k => adj[k]), sha = (adj && adj.sha || 0) / 100;
+  const adj = adjOf(s), tone = adj && ['exp', 'bri', 'con'].some(k => adj[k]), sha = (adj && adj.sha || 0) / 100;
   const sp = [];
   if (adj && adj.def) sp.push([Math.max(0.3, DEF_SIGMA * hPx), adj.def / 100 * DEF_AMOUNT]);
   if (adj && adj.shp) sp.push([Math.max(0.3, SHP_SIGMA * hPx), adj.shp / 100 * SHP_AMOUNT]);
   // (ev: the exposure's brightening, so the lift goes by the brightness after it)
   const sh = sha ? { k: sha > 0 ? sha * 2.37 : sha, ev: 2 ** ((adj.exp || 0) / 2.2) } : null;
-  return { sh, fns: s.cv || tone || sh ? channelFns(s.cv, tone ? adj : null) : null, sp };
+  return { sh, fns: s.cv || tone || sh ? channelFns(s.cv, tone ? adj : null, strOf(s) / 100) : null, sp };
 }
 
 /* on screen: one SVG filter per picture, as in the desktop app */
 const NS = 'http://www.w3.org/2000/svg', LF = { svg: null, made: new Map() };
 let lookOff = false; // Before
 function lookFilter(s, key, hPx) {
-  if (!s || (!s.cv && !s.adj)) return '';
+  if (!hasLook(s)) return '';
   const { sh, fns, sp } = lookOps(s, hPx);
   const tables = fns ? ['r', 'g', 'b'].map(ch => Array.from({ length: 96 }, (_, i) => +fns[ch](i / 95).toFixed(4)).join(' ')) : null;
   if (!tables && !sp.length) return '';
@@ -2126,7 +2173,7 @@ function glDrop(cv) {
 /** The picture on canvas src with look s (a clip's settings), on src itself (inPlace) or on a new canvas. */
 let offCv = null;
 function withLook(src, s, inPlace) {
-  const w = src.width, h = src.height, ops = s && (s.cv || s.adj) ? lookOps(s, h) : null;
+  const w = src.width, h = src.height, ops = hasLook(s) ? lookOps(s, h) : null;
   if (!hasOps(ops)) return src;
   let G = glFor(offCv ||= document.createElement('canvas'));
   if (G && !glLook(G, src, w, h, ops)) { glDrop(offCv); G = glFor(offCv = document.createElement('canvas')); if (G && !glLook(G, src, w, h, ops)) G = null; }
@@ -2148,7 +2195,7 @@ function drawLook() {
   // all of them during a pinch, so it is drawn once and not again at every step of the zoom
   const k = Math.min(vZ.pts.size > 1 ? Infinity : (devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
-  const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
+  const ops = hasLook(s) ? lookOps(s, side ? w : h) : null;
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W && performance.now() >= vFail.until ? glFor(vcv) : null;
   vcv.hidden = !G; // (then the video itself shows)
   if (G && G.gl.isContextLost()) return lookLost();
@@ -2173,7 +2220,7 @@ onMedia('seeked', () => { vDirty = true; });
 vid.addEventListener('loadeddata', () => { vDirty = true; });
 
 /* the Look panel (in place of the controls, so the picture stays in view) */
-const LK = { ch: 'm', thumb: '', drag: null, last: null };
+const LK = { k: 'str', thumb: '', drag: null, last: null }; // k: the setting being changed (see SETS)
 function openLook() {
   pause();
   $('dock').hidden = true; $('lookPanel').hidden = false;
@@ -2193,24 +2240,30 @@ function renderLook() {
   $('adjPresets').innerHTML = ADJ_PRESETS.map((p, i) => tile(p, i, same(s.adj, p[1]), 'pa', { adj: p[1] })).join('');
   $('crvPresets').innerHTML = CRV_PRESETS.map((p, i) => tile(p, i, crvOn(s, p), 'pc', { cv: p[1] })).join('');
   $('cleanRow').hidden = !!cur.gif; $('cleanSw').checked = !!s.clean;
-  for (const b of $('crvCh').children) b.classList.toggle('on', b.dataset.ch === LK.ch);
   $('lookBefore').classList.toggle('on', lookOff); $('lookBefore').ariaPressed = lookOff;
-  drawCurve(); refreshLook(); tick();
+  renderSets(); refreshLook(); tick();
 }
 function lookChanged() { lookOff = false; saveSettings(); renderLook(); }
+/** While dragging: only the picture and the numbers. (Saving and the preset tiles wait for the finger to lift.) */
+function lookMoved() {
+  lookOff = false; $('lookBefore').classList.remove('on'); $('lookBefore').ariaPressed = false;
+  $('lookName').textContent = '· ' + (lookName(cs()) || 'None');
+  renderSets(); vDirty = true;
+}
 $('lookBtn').onclick = openLook;
 $('lookDone').onclick = closeLook;
 $('lookBefore').onclick = () => { lookOff = !lookOff; renderLook(); };
-$('lookReset').onclick = () => { const s = cs(); delete s.cv; delete s.adj; delete s.clean; lookChanged(); };
+$('lookReset').onclick = () => { const s = cs(); for (const q of ['cv', 'adj', 'str', 'own', 'clean']) delete s[q]; lookChanged(); };
 $('cleanSw').onchange = e => { const s = cs(); if (e.target.checked) s.clean = true; else delete s.clean;
   if (eng) eng.noClean.clear();
   lookChanged();
 };
-// an Adjust preset sets the sliders; a Curves preset goes onto the curves (as on desktop); tap it again to take it off
+// one Adjust preset at a time; a Curves preset goes onto the curves (as on desktop); tap it again to take it off
 $('adjPresets').onclick = e => {
   const b = e.target.closest('[data-pa]'); if (!b) return;
   const s = cs(), p = ADJ_PRESETS[+b.dataset.pa];
   if (same(s.adj, p[1])) delete s.adj; else s.adj = { ...p[1] };
+  if (!s.cv && !s.adj) delete s.str;
   lookChanged();
 };
 $('crvPresets').onclick = e => {
@@ -2218,58 +2271,180 @@ $('crvPresets').onclick = e => {
   const s = cs(), p = CRV_PRESETS[+b.dataset.pc], cv = { ...(s.cv || {}) };
   if (crvOn(s, p)) for (const ch in p[1]) delete cv[ch]; else Object.assign(cv, JSON.parse(JSON.stringify(p[1])));
   s.cv = cleanCurves(cv); if (!s.cv) delete s.cv;
+  if (!s.cv && !s.adj) delete s.str;
   lookChanged();
 };
-$('crvCh').onclick = e => { const b = e.target.closest('[data-ch]'); if (b) { LK.ch = b.dataset.ch; renderLook(); } };
 
-/* the curve: tap to add a point, drag to move it, double-tap it or drag it off the box to remove it */
-const crv = $('crv'), CH_COLOR = { m: '#e8eaed', r: '#ff6b6b', g: '#5ad77a', b: '#5aa8ff' };
-const ptsOf = (s, ch) => (s.cv && s.cv[ch] ? s.cv[ch].map(p => [...p]) : [[0, 0], [1, 1]]);
+/* the settings, each changed by dragging the graph or, over a full-screen picture, the slider */
+const signed = d => v => (v > 0 ? '+' : '') + +v.toFixed(d);
+const SETS = { // name, lowest, highest, how its number reads, the hint
+  str: ['Strength', 0, 100, v => Math.round(v) + '%', 'Fades the presets and curve'],
+  exp: ['Exposure', -2, 2, signed(1), 'Drag up for brighter'],
+  con: ['Contrast', -100, 100, signed(0), 'Drag up for more'],
+  bri: ['Brightness', -100, 100, signed(0), 'Drag up for brighter midtones'],
+  sha: ['Shadows', -100, 100, signed(0), 'Drag up to lift dark areas'],
+  def: ['Definition', 0, 100, signed(0), 'Drag up for more'],
+  shp: ['Sharpness', 0, 100, signed(0), 'Drag up for more'],
+  rgb: ['RGB curve', 0, 0, () => '', 'Tap to add a point, drag to move it'],
+};
+const canStr = s => !!(s.cv || s.adj); // (there is something to fade)
+const setKey = s => LK.k === 'str' && !canStr(s) ? 'exp' : LK.k;
+const setVal = (s, k) => k === 'str' ? strOf(s) : s.own && s.own[k] || 0;
+function putVal(s, k, v) {
+  v = +clamp(v, SETS[k][1], SETS[k][2]).toFixed(k === 'exp' ? 2 : 0);
+  if (k === 'str') { if (v === 100) delete s.str; else s.str = v; return; }
+  const own = { ...s.own, [k]: v };
+  if (!v) delete own[k];
+  if (Object.keys(own).length) s.own = own; else delete s.own;
+}
+$('lookSets').innerHTML = Object.keys(SETS).map(k => `<button data-k="${k}">${SETS[k][0]}<small></small></button>`).join('');
+$('lookSets').onclick = e => {
+  const b = e.target.closest('[data-k]'); if (!b) return;
+  LK.k = b.dataset.k; b.scrollIntoView({ inline: 'center', block: 'nearest' }); renderSets();
+};
+function renderSets() {
+  const s = cs(), at = setKey(s);
+  for (const b of $('lookSets').children) {
+    const k = b.dataset.k;
+    b.classList.toggle('on', k === at); b.ariaPressed = k === at; b.disabled = k === 'str' && !canStr(s);
+    b.lastChild.textContent = k === 'rgb' ? (s.cv && s.cv.m ? 'on' : 'off') : SETS[k][3](setVal(s, k));
+  }
+  drawGraph();
+}
+
+/* the graph: what the setting does to dark (left) to bright (right). Drag up or down on it to change the setting; on the
+   RGB curve, tap to add a point, drag to move it, double-tap it or drag it off the box to remove it */
+const crv = $('crv');
+// (while one is dragged, the points as they are: a point still on the straight line isn't in the settings)
+const ptsOf = s => (LK.drag && LK.drag.pts ? LK.drag.pts : s.cv && s.cv.m ? s.cv.m : [[0, 0], [1, 1]]).map(p => [...p]);
 const crvBox = () => { const r = crv.getBoundingClientRect(); return { r, w: r.width - 24, h: r.height - 24 }; };
-function drawCurve() {
-  const g = crvBox(), dpr = devicePixelRatio || 1;
+/** How a look changes greys, as a function on 0..1. */
+function greyFn(s) {
+  const { sh, fns } = lookOpsOf(s, 1000), g = sh ? shadowGain(sh) : () => 1;
+  return x => fns ? fns.g(Math.min(1, x * g(x))) : x;
+}
+function drawGraph() {
+  const g = crvBox(), dpr = devicePixelRatio || 1, s = cs(), k = setKey(s), v = setVal(s, k);
   if (!g.r.width) return;
   crv.width = g.r.width * dpr; crv.height = g.r.height * dpr;
   const x = crv.getContext('2d'), X = v => 12 + v * g.w, Y = v => 12 + (1 - v) * g.h;
   x.scale(dpr, dpr); x.lineWidth = 1; x.strokeStyle = '#2a2f37'; x.beginPath();
   for (let i = 0; i <= 4; i++) { x.moveTo(X(i / 4), Y(0)); x.lineTo(X(i / 4), Y(1)); x.moveTo(X(0), Y(i / 4)); x.lineTo(X(1), Y(i / 4)); }
   x.stroke();
-  x.setLineDash([4, 4]); x.strokeStyle = '#3a4049'; x.beginPath(); x.moveTo(X(0), Y(0)); x.lineTo(X(1), Y(1)); x.stroke(); x.setLineDash([]);
-  const pts = ptsOf(cs(), LK.ch), f = curveFn(pts);
-  x.strokeStyle = CH_COLOR[LK.ch]; x.lineWidth = 2.5; x.beginPath();
-  for (let i = 0; i <= 128; i++) { const v = i / 128; i ? x.lineTo(X(v), Y(f(v))) : x.moveTo(X(v), Y(f(v))); }
-  x.stroke(); x.fillStyle = '#0e1013'; x.lineWidth = 2;
-  pts.forEach((p, i) => { if (LK.drag && LK.drag.out && LK.drag.idx === i) return; x.beginPath(); x.arc(X(p[0]), Y(p[1]), 6, 0, 7); x.fill(); x.stroke(); });
+  const line = (f, color, width, dash = []) => {
+    x.setLineDash(dash); x.strokeStyle = color; x.lineWidth = width; x.beginPath();
+    for (let i = 0; i <= 128; i++) x.lineTo(X(i / 128), Y(clamp(f(i / 128), 0, 1)));
+    x.stroke(); x.setLineDash([]);
+  };
+  let f, base = t => t;
+  if (k === 'def' || k === 'shp') { // an edge in the picture, which more of either makes harder
+    const edge = w => t => .5 + .22 * Math.tanh((t - .62) / w), soft = edge(k === 'def' ? .18 : .08);
+    base = edge(.035); f = t => base(t) + v / 100 * 1.5 * (base(t) - soft(t));
+  } else if (k === 'rgb') f = curveFn(ptsOf(s));
+  else if (k === 'str') { f = greyFn({ cv: s.cv, adj: s.adj, str: s.str }); line(greyFn({ cv: s.cv, adj: s.adj }), '#6d7a35', 1.5, [3, 4]); }
+  else f = greyFn({ adj: { [k]: v } });
+  line(base, '#4a515c', 1, [4, 4]);
+  line(f, k === 'rgb' ? '#e8eaed' : '#c6f432', 2.5);
+  if (k === 'rgb') {
+    x.fillStyle = '#0e1013'; x.lineWidth = 2;
+    ptsOf(s).forEach((p, i) => { if (LK.drag && LK.drag.out && LK.drag.idx === i) return; x.beginPath(); x.arc(X(p[0]), Y(p[1]), 6, 0, 7); x.fill(); x.stroke(); });
+  }
+  const [name, , , read, hint] = SETS[k];
+  $('crvTxt').innerHTML = `${name} ${read(v)}<small>${k === 'rgb' && strOf(s) < 100 ? `Shown in full, used at ${strOf(s)}% strength` : hint}</small>`;
+  crv.ariaLabel = name + ': ' + hint;
 }
-function setPts(pts) { const s = cs(); s.cv = cleanCurves({ ...(s.cv || {}), [LK.ch]: pts }); if (!s.cv) delete s.cv; drawCurve(); refreshLook(); }
+function setPts(pts) { const s = cs(); if (LK.drag) LK.drag.pts = pts; s.cv = cleanCurves({ ...(s.cv || {}), m: pts }); if (!s.cv) { delete s.cv; if (!s.adj) delete s.str; } lookMoved(); }
 const crvAt = e => { const g = crvBox(); return { g, x: (e.clientX - g.r.left - 12) / g.w, y: 1 - (e.clientY - g.r.top - 12) / g.h }; };
 crv.onpointerdown = e => {
-  const { g, x, y } = crvAt(e), pts = ptsOf(cs(), LK.ch), now = Date.now();
+  if (LK.drag) return; // (a second finger)
+  const s = cs(), k = setKey(s);
+  if (k !== 'rgb') { LK.drag = { k, y: e.clientY, v: setVal(s, k) }; crv.setPointerCapture(e.pointerId); return; }
+  const { g, x, y } = crvAt(e), pts = ptsOf(s), now = Date.now();
   let idx = pts.findIndex(p => Math.hypot((p[0] - x) * g.w, (p[1] - y) * g.h) < 22);
   if (idx > 0 && idx < pts.length - 1 && LK.last && LK.last.idx === idx && now - LK.last.t < 350) { pts.splice(idx, 1); setPts(pts); LK.last = null; lookChanged(); return; }
   if (idx < 0) {
     const xx = clamp(x, 0.01, 0.99);
     if (pts.length >= 16 || pts.some(p => Math.abs(p[0] - xx) < 0.01)) return;
     pts.push([xx, clamp(y, 0, 1)]); pts.sort((a, b) => a[0] - b[0]);
-    idx = pts.findIndex(p => p[0] === xx); setPts(pts);
+    idx = pts.findIndex(p => p[0] === xx);
   }
-  LK.last = { idx, t: now }; LK.drag = { idx, out: false };
+  LK.last = { idx, t: now }; LK.drag = { idx, out: false }; setPts(pts);
   crv.setPointerCapture(e.pointerId);
 };
 crv.onpointermove = e => {
-  if (!LK.drag) return;
-  const { g, x, y } = crvAt(e), pts = ptsOf(cs(), LK.ch), i = LK.drag.idx;
+  const d = LK.drag;
+  if (!d) return;
+  if (d.k) { // 200 px of drag is the whole range
+    const [, lo, hi] = SETS[d.k];
+    putVal(cs(), d.k, d.v + (d.y - e.clientY) / 200 * (hi - lo)); lookMoved(); return;
+  }
+  const { g, x, y } = crvAt(e), pts = ptsOf(cs()), i = d.idx;
   if (!pts[i]) return;
-  LK.drag.out = i > 0 && i < pts.length - 1 && (x * g.w < -36 || (x - 1) * g.w > 36 || y * g.h < -36 || (y - 1) * g.h > 36);
+  d.out = i > 0 && i < pts.length - 1 && (x * g.w < -36 || (x - 1) * g.w > 36 || y * g.h < -36 || (y - 1) * g.h > 36);
   const lo = i > 0 ? pts[i - 1][0] + 0.01 : 0, hi = i < pts.length - 1 ? pts[i + 1][0] - 0.01 : 1;
   pts[i] = [clamp(x, lo, Math.max(lo, hi)), clamp(y, 0, 1)];
   setPts(pts);
 };
 crv.onpointerup = crv.onpointercancel = () => {
-  if (!LK.drag) return;
-  if (LK.drag.out) { const pts = ptsOf(cs(), LK.ch); pts.splice(LK.drag.idx, 1); LK.drag = null; setPts(pts); }
-  LK.drag = null; lookChanged();
+  const d = LK.drag; LK.drag = null;
+  if (!d) return;
+  if (d.out) { d.pts.splice(d.idx, 1); setPts(d.pts); }
+  lookChanged();
 };
+
+/* the slider over a full-screen picture (the player with its controls hidden, and a gallery frame). It moves by how far
+   the finger goes, so touching it changes nothing; double-tap puts the setting back */
+function lookBar(bar, view, clipOf, moved) {
+  const on = view.querySelector('.slOn'), get = () => galSet(clipOf());
+  bar.innerHTML = `<div class="slPick" hidden>${Object.keys(SETS).filter(k => k !== 'rgb').map(k => `<button data-k="${k}">${SETS[k][0]}</button>`).join('')}</div>
+    <div class="slRow"><button class="slName" aria-label="Choose the setting"><span></span><svg class="i" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button><div class="slTrack" role="slider" tabindex="0"><i></i><i class="f"></i><i class="k"></i></div><span class="slVal"></span></div>`;
+  const pick = bar.querySelector('.slPick'), tr = bar.querySelector('.slTrack'), [, fill, knob] = tr.children;
+  const key = () => { const k = setKey(get()); return k === 'rgb' ? (canStr(get()) ? 'str' : 'exp') : k; };
+  let drag = null, tap = 0;
+  const draw = () => {
+    const show = lsGet('lookBar', true);
+    bar.hidden = !show; view.classList.toggle('sliding', show); on.classList.toggle('on', show); on.ariaPressed = show;
+    if (!clipOf() || !tr.clientWidth) return;
+    const s = get(), k = key(), [name, lo, hi, read] = SETS[k], v = setVal(s, k);
+    const X = u => 12 + (u - lo) / (hi - lo) * (tr.clientWidth - 24), a = X(clamp(0, lo, hi)), b = X(v);
+    setText(bar.querySelector('.slName span'), name); setText(bar.querySelector('.slVal'), read(v));
+    fill.style.left = Math.min(a, b) + 'px'; fill.style.width = Math.abs(b - a) + 'px'; knob.style.left = b + 'px';
+    tr.ariaLabel = name; tr.ariaValueMin = lo; tr.ariaValueMax = hi; tr.ariaValueNow = v; tr.ariaValueText = read(v);
+    for (const o of pick.children) { o.classList.toggle('on', o.dataset.k === k); o.disabled = o.dataset.k === 'str' && !canStr(s); }
+  };
+  let asked = false;
+  const put = (k, v) => {
+    putVal(settings[clipOf().id] ||= { speed: 1, a: null, b: null, turn: 0, loop: true }, k, v); lookOff = false; draw();
+    if (!asked) { asked = true; requestAnimationFrame(() => { asked = false; moved(); }); } // (at most one picture per screen refresh)
+  };
+  tr.onpointerdown = e => {
+    if (drag) return;
+    const k = key(), now = Date.now();
+    if (now - tap < 320) { tap = 0; put(k, k === 'str' ? 100 : 0); saveSettings(); return; }
+    tap = now; tr.setPointerCapture(e.pointerId); drag = { k, x: e.clientX, v: setVal(get(), k) };
+  };
+  tr.onpointermove = e => {
+    if (!drag) return;
+    const d = e.clientX - drag.x, [, lo, hi] = SETS[drag.k];
+    if (Math.abs(d) > 4) tap = 0;
+    if (!tap) put(drag.k, drag.v + d / (tr.clientWidth - 24) * (hi - lo));
+  };
+  tr.onpointerup = tr.onpointercancel = () => { if (drag) { drag = null; saveSettings(); } };
+  tr.onkeydown = e => {
+    const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key], k = key(), [, lo, hi] = SETS[k];
+    if (!d) return;
+    e.preventDefault(); e.stopPropagation(); put(k, setVal(get(), k) + d * (hi - lo) / 40); saveSettings();
+  };
+  const close = () => { pick.hidden = true; };
+  bar.querySelector('.slName').onclick = () => { pick.hidden = !pick.hidden; };
+  pick.onclick = e => { const b = e.target.closest('[data-k]'); if (b) { LK.k = b.dataset.k; close(); draw(); } };
+  on.onclick = () => { lsSet('lookBar', bar.hidden); close(); draw(); };
+  return { draw, close };
+}
+const vBar = lookBar($('vBar'), $('viewer'), () => cur, () => { vDirty = true; if (!$('lookPanel').hidden) renderLook(); });
+const lbBar = lookBar($('lbBar'), $('lb'), () => gal.clip, () => { if (!$('lb').hidden) lbPaint(); });
+setMini(lsGet('mini', false));
+addEventListener('resize', () => { vBar.draw(); lbBar.draw(); });
 
 /* ---------- the Save sheet: a still of this frame, or a video of the clip or its A–B range at a chosen speed ---------- */
 function recMime() {

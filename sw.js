@@ -1,5 +1,5 @@
 // Keeps the app itself available offline. Your clips and frames live in the app's own storage, not here.
-const CACHE = 'posereel-lite-v12';
+const CACHE = 'posereel-lite-v13';
 const FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))));

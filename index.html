@@ -329,11 +329,11 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24c';
+const APP_VERSION = '2026-12-24d-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
-const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0, lost: 0 } : null;
+const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0, lost: 0, pictures: 0, uploads: 0, gaps: 0 } : null;
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
@@ -645,6 +645,7 @@ function makeZoom(el, target, fitBtn) {
   const z = { s: 1, x: 0, y: 0, pts: new Map() };
   let was = null;
   z.apply = () => {
+    if (el === stage) wake();
     target.style.transform = z.s === 1 ? '' : `translate(${z.x}px,${z.y}px) scale(${z.s})`;
     if (fitBtn) fitBtn.hidden = z.s === 1;
   };
@@ -1260,7 +1261,7 @@ function cleanOf(E, n) {
   const C = E.clean = { n, img: null, done: false }, live = () => E.clean === C && !E.closed;
   C.p = cleanFrame(E, n, live).catch(e => { if (live()) toast('Could not clean this frame: ' + e.message, 5000); return null; }).then(img => {
     if (!live()) { img?.close(); return null; }
-    C.img = img; C.done = true; vDirty = true;
+    C.img = img; C.done = true; vDirty = true; wake();
     return img;
   });
   return C.p;
@@ -1269,12 +1270,21 @@ function cleanOf(E, n) {
 /* ---------- viewer ---------- */
 const vid = $('vid'), stage = $('stage');
 let med = vid; // what plays and keeps the time: the video element, or gifClock for a GIF
-const onMedia = (ev, fn) => { vid.addEventListener(ev, fn); gifClock.addEventListener(ev, fn); };
+const onMedia = (ev, fn) => {
+  for (const source of [vid, gifClock]) source.addEventListener(ev, e => {
+    if (cur && med === source) fn(e);
+  });
+};
 const vZ = makeZoom(stage, $('vZoom'), $('fitBtn'));
 let dur = 0;
 
 function openClip(c, startFrame) {
   med.pause();
+  stopPictures();
+  const session = ++viewerSession;
+  if (PERF) PERF.pictures = PERF.uploads = PERF.gaps = 0;
+  pendingFrame = null; vDirty = true; vcv.hidden = true;
+  stopped = { n: -1, t: 0 };
   cur = c; dur = c.dur || 0; shown = null; req = '';
   const E = engineFor(c);
   fps = c.fps || 30;
@@ -1290,7 +1300,7 @@ function openClip(c, startFrame) {
   const ready = async () => {
     dur = med.duration; layout();
     await E.ready;
-    if (cur !== c) return;
+    if (cur !== c || session !== viewerSession) return;
     if (E.ix && c.fps !== E.ix.fps) { c.fps = E.ix.fps; persistMeta(c); }
     fps = c.fps || 30;
     renderSpeeds(); renderMarks(); updMeta();
@@ -1301,7 +1311,7 @@ function openClip(c, startFrame) {
   };
   if (c.gif) {
     med = gifClock; vid.onerror = vid.onloadedmetadata = null; vid.removeAttribute('src'); vid.load();
-    E.ready.then(() => { if (cur === c && E.ix) { gifClock.reset(E.ix); ready(); } });
+    E.ready.then(() => { if (session === viewerSession && cur === c && E.ix) { gifClock.reset(E.ix); ready(); } });
   } else {
     med = vid;
     vid.onerror = () => toast('Could not play this clip: ' + mediaErr(vid), 8000);
@@ -1309,7 +1319,7 @@ function openClip(c, startFrame) {
     vid.src = c.url || (c.url = URL.createObjectURL(c.file));
   }
 }
-$('backBtn').onclick = () => { closeLook(); med.pause(); vid.removeAttribute('src'); vid.load(); cur = null; show('clipsView'); };
+$('backBtn').onclick = () => { closeLook(); med.pause(); vid.removeAttribute('src'); vid.load(); cur = null; stopPictures(); shown = null; engClose(); show('clipsView'); };
 
 function updMeta() {
   if (!cur) return;
@@ -1368,14 +1378,20 @@ function applyRate() {
 }
 
 /* play / pause / loop range */
-function play() { applyRate(); med.play().catch(() => {}); }
+function play() {
+  const session = viewerSession;
+  applyRate();
+  med.play().catch(e => {
+    if (cur && viewerSession === session && e.name !== 'AbortError') toast('Playback could not start. Tap Play to retry.');
+  });
+}
 function pause() { med.pause(); }
 const playPause = () => med.paused ? (atEnd() && (med.currentTime = cs().a ?? 0), play()) : pause();
 $('playBtn').onclick = $('mPlay').onclick = playPause;
 const atEnd = () => med.currentTime >= (cs().b ?? dur) - 0.5 / fps;
 const PLAY = '<path d="M7 4l13 8-13 8z"/>', PAUSE = '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
-onMedia('play', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
-onMedia('pause', () => { $('playIco').innerHTML = $('mPlayIco').innerHTML = PLAY; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Play'; tick(); keepAt(); });
+onMedia('play', () => { startPictures(); $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
+onMedia('pause', () => { stopPictures(); $('playIco').innerHTML = $('mPlayIco').innerHTML = PLAY; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Play'; tick(); keepAt(); });
 // the frame the player is on, so the gallery and the player stay on the same frame (Synced)
 const synced = () => lsGet('sync', true);
 function keepAt() { if (cur && med.paused && dur) { cs().at = curN(); saveSettings(); } }
@@ -1393,10 +1409,68 @@ function pct(t) { return dur ? (t / dur * 100) + '%' : '0'; }
 // (each screen refresh: the page is only changed where something changed, so it isn't laid out again for nothing)
 const setText = (el, v) => { if (el.textContent !== v) el.textContent = v; };
 let tickWas = {};
-function tick() {
-  if (!cur) return;
-  wantExact(); wantClean(); drawLook();
+// Video presentation and the control strip have independent clocks.
+let viewerSession = 0, pictureHandle = null, segment = 0, pictureTime = null;
+let lastCallback = 0, presented = 0, hudAt = 0, uiHandle = 0;
+function stopPictures() {
+  segment++;
+  if (pictureHandle != null) vid.cancelVideoFrameCallback?.(pictureHandle);
+  pictureHandle = pictureTime = null;
+  presented = 0;
+  vDirty = true;
+}
+function startPictures() {
+  stopPictures();
+  if (!cur || med.paused || document.hidden) return;
+  wake();
+  if (med !== vid || !vid.requestVideoFrameCallback) return;
+  const token = segment;
+  lastCallback = performance.now();
+  function present(now, info) {
+    if (token !== segment) return;
+    pictureHandle = null;
+    if (!cur || med !== vid || vid.paused || document.hidden) return;
+    pictureHandle = vid.requestVideoFrameCallback(present);
+    lastCallback = now;
+    if (vid.seeking) return;
+    if (PERF) {
+      PERF.pictures++;
+      if (presented) PERF.gaps += Math.max(0, info.presentedFrames - presented - 1);
+      presented = info.presentedFrames;
+    }
+    pictureTime = info.mediaTime;
+    if (!lookOff && (cs().adj || cs().cv)) drawLook();
+  }
+  pictureHandle = vid.requestVideoFrameCallback(present);
+}
+onMedia('seeking', stopPictures);
+onMedia('seeked', startPictures);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) stopPictures();
+  else { startPictures(); wake(); }
+});
+function wake() {
+  if (!uiHandle && cur && !document.hidden) uiHandle = requestAnimationFrame(() => {
+    uiHandle = 0;
+    tick(true);
+  });
+}
+function tick(scheduled = false) {
+  if (!cur || document.hidden) return;
+  const now = performance.now();
+  if (med === vid && pictureHandle != null && !vid.seeking &&
+      now - lastCallback > Math.max(600, 3000 / (fps * vid.playbackRate)) && vid.readyState >= 2) {
+    // Some WebKit builds stop delivering callbacks under an occluding canvas.
+    stopPictures();
+  }
+  wantExact(); wantClean();
+  if (med.paused || med === gifClock || vDirty || pictureHandle == null) drawLook();
   loopCheck();
+  if (!med.paused) {
+    wake();
+    if (scheduled === true && now < hudAt) return;
+    hudAt = now + 1000 / 15;
+  }
   const t = med.currentTime, fr = curN(), s = cs(), ln = lookName(s), p = pct(t);
   if (tickWas.p !== p) { $('fill').style.width = p; $('knob').style.left = p; }
   setText($('tLabel'), fmt(t) + ' · f' + fr);
@@ -1408,7 +1482,7 @@ function tick() {
   tickWas = { p, hud, st };
   updMeta();
 }
-(function loop() { tick(); requestAnimationFrame(loop); })();
+
 onMedia('seeked', tick);
 
 function renderMarks() {
@@ -1452,7 +1526,7 @@ let pendingFrame = null;
 const curN = () => pendingFrame ?? frameAt(med.currentTime);
 function goFrame(n) {
   n = Math.max(0, Math.min(lastFrame(), n));
-  pendingFrame = n;
+  pendingFrame = n; wake();
   const ts = times();
   med.currentTime = ts ? midOf(ts, n) : (n + 0.5) / fps;
 }
@@ -1482,7 +1556,7 @@ function wantExact() {
   const E = eng;
   const t0 = performance.now();
   frameImg(E, n).then(img => {
-    if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img }; vDirty = true; if (PERF) PERF.stepMs = performance.now() - t0; }
+    if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img }; vDirty = true; wake(); if (PERF) PERF.stepMs = performance.now() - t0; }
   });
 }
 
@@ -1493,7 +1567,7 @@ function wantClean() {
   const E = eng;
   if (!E || E.c !== cur || $('viewer').hidden || !$('lb').hidden) return;
   const n = cleanOn(cur) && med.paused && shown && shown.n === curN() ? shown.n : -1;
-  if (n !== stopped.n) { stopped = { n, t: performance.now() }; if (E.clean && !E.clean.done && E.clean.n !== n) dropClean(E); }
+  if (n !== stopped.n) { stopped = { n, t: performance.now() }; if (n >= 0) setTimeout(wake, 260); if (E.clean && !E.clean.done && E.clean.n !== n) dropClean(E); }
   if (n >= 0 && performance.now() - stopped.t > 250) cleanOf(E, n);
 }
 
@@ -1572,7 +1646,7 @@ async function removeFrame(f) {
   await del('frames', f.id).catch(() => {});
 }
 
-$('framesBtn').onclick = () => { pause(); keepAt(); closeLook(); const c = cur; vid.removeAttribute('src'); vid.load(); cur = null; openGallery(c); };
+$('framesBtn').onclick = () => { pause(); keepAt(); closeLook(); const c = cur; vid.removeAttribute('src'); vid.load(); cur = null; stopPictures(); shown = null; openGallery(c); };
 
 /* ---------- frame gallery: every frame of a clip (or its A–B range) as tiles ---------- */
 const gal = { clip: null, step: 1, range: true, stars: false, list: [], thumbs: new Map(), want: new Set(), making: new Set(), busy: false };
@@ -1916,6 +1990,7 @@ function lookFilter(s, key, hPx) {
 }
 /** Bring every picture's look up to date: the player, the frame gallery and the full-screen frame. */
 function refreshLook() {
+  wake();
   vDirty = true;
   if (gal.clip) {
     const img = $('fgrid').querySelector('img');
@@ -2035,7 +2110,11 @@ function withLook(src, s, inPlace) {
 let vcv = $('vcv'), vDirty = true, vKey = '';
 let vFail = { n: 0, until: 0 }; // times in a row it couldn't be drawn, and when to try again
 function drawLook() {
-  const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
+  const s = cur && !lookOff ? cs() : null;
+  if (med === vid && !med.paused && !s?.cv && !s?.adj) {
+    vcv.hidden = true; vDirty = false; return;
+  }
+  const W = vid.offsetWidth, H = vid.offsetHeight;
   const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null;
   const C = exact && s && cleanOn(cur) && eng && eng.c === cur && eng.clean, clean = C && C.n === exact.n && C.img, src = clean || (exact ? exact.img : vid);
   const side = s && s.turn % 180 !== 0;
@@ -2047,9 +2126,11 @@ function drawLook() {
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W && performance.now() >= vFail.until ? glFor(vcv) : null;
   vcv.hidden = !G; // (then the video itself shows)
   if (G && G.gl.isContextLost()) return lookLost();
-  const key = [exact ? exact.n + (clean ? 'c' : '') : med.currentTime, w, h].join();
+  const position = pictureTime ?? (times() ? frameAt(med.currentTime) : med.currentTime);
+  const key = [exact ? 'f' + exact.n + (clean ? 'c' : '') : 'v' + position, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
+  if (PERF && src === vid) PERF.uploads++;
   if (glLook(G, src, w, h, ops || { fns: null, sp: [] })) vFail.n = 0; else lookLost();
 }
 // a new canvas for the player, fewer frames in memory, and another try (at once, then after ever longer waits)
@@ -2057,11 +2138,13 @@ function lookLost() {
   const cv = vcv.cloneNode(); cv.hidden = true;
   glDrop(vcv); vcv.replaceWith(cv); vcv = cv; vDirty = true;
   vFail.until = performance.now() + 500 * vFail.n++;
+  setTimeout(wake, 500 * (vFail.n - 1) + 20);
   const E = eng;
   if (E && E.ix && !E.ix.gif) { E.room = Math.max(10, E.room >> 1); if (E.mem.has(E.focus)) memPut(E, E.focus, E.mem.get(E.focus)); }
 }
 onMedia('seeked', () => { vDirty = true; });
-vid.addEventListener('loadeddata', () => { vDirty = true; });
+vid.addEventListener('loadeddata', () => { vDirty = true; wake(); });
+document.addEventListener('webglcontextlost', e => { if (e.target === vcv) wake(); }, true);
 
 /* the Look panel (in place of the controls, so the picture stays in view) */
 const LK = { ch: 'm', thumb: '', drag: null, last: null };
@@ -2274,8 +2357,9 @@ async function makeVideo(look) {
 /* ---------- the speed readout (see PERF) ---------- */
 function perfReadout() {
   const box = document.createElement('div');
-  box.style.cssText = 'position:fixed;left:4px;top:calc(env(safe-area-inset-top) + 4px);z-index:99;background:rgba(0,0,0,.75);color:#9f9;font:11px/1.35 ui-monospace,monospace;padding:4px 6px;border-radius:6px;pointer-events:none;white-space:pre';
-  document.body.append(box);
+  box.className = 'vtop';
+  box.style.cssText = 'white-space:pre-wrap;font:10px/1.25 monospace;color:#9f9;padding:3px 12px';
+  $('stage').before(box);
   let last = performance.now(), outs = 0;
   (function watch(now) { if (now - last > 50) PERF.stalls.push(now); last = now; requestAnimationFrame(watch); })(last);
   setInterval(() => {
@@ -2285,7 +2369,8 @@ function perfReadout() {
       ix ? `${ix.gif ? 'GIF' : ix.codec} ${E.fw}×${E.fh} · ${Math.round(ix.fps)} fps · ${ix.count} frames · ~${Math.round(ix.count / E.gops.length)} per GOP` : 'no clip open',
       E ? `in memory ${E.mem.size}/${E.room} frames (${Math.round(E.mem.size * E.fw * E.fh * 4 / 1e6)} MB)` : '',
       `decoding ${(PERF.outs - outs) * 2} frames/s · last step ${Math.round(PERF.stepMs)} ms`,
-      `graphics lost: ${PERF.lost}`,
+      `graphics lost: ${PERF.lost} · queue ${E?.dec?.decodeQueueSize ?? 0} · pending ${E?.pend ?? 0}`,
+      `callbacks ${PERF.pictures} · gaps ${PERF.gaps} · uploads ${PERF.uploads} · ${vcv.hidden ? 'native' : vcv.width + '×' + vcv.height}`,
       `stalls over 50 ms in 10 s: ${PERF.stalls.length}` + (q ? ` · dropped ${q.droppedVideoFrames}/${q.totalVideoFrames}` : ''),
     ].filter(Boolean).join('\n');
     outs = PERF.outs;

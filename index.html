@@ -165,7 +165,9 @@ svg.fillo{fill:currentColor;stroke:none}
 .switch small{display:block;color:var(--mut);font-size:12px}
 .switch b{color:var(--acc)}
 .switch input{width:22px;height:22px;accent-color:var(--acc)}
-#loopClean{min-height:40px;white-space:normal;border-radius:12px;font-size:13px;font-variant-numeric:tabular-nums}
+.loopRow{display:flex;gap:8px}.loopRow:not(:has(button:not([hidden]))){display:none}
+#loopDel{min-height:40px;margin-left:auto;border-radius:12px;font-size:13px;white-space:nowrap;color:var(--mut)}
+#loopClean{flex:1;min-height:40px;white-space:normal;border-radius:12px;font-size:13px;font-variant-numeric:tabular-nums}
 #loopClean.on{color:var(--acc)}
 button.wide{min-height:52px;font-size:16px;border-radius:14px}
 .prog{height:8px;background:var(--p3);border-radius:4px;overflow:hidden;margin:4px 0 6px}
@@ -295,7 +297,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
       <button id="nextF" class="round big" aria-label="Next frame"><svg class="i" viewBox="0 0 24 24"><path d="M18 5v14M6 6l9 6-9 6z"/></svg></button>
       <button id="loopBtn" class="round on" aria-label="Loop"><svg class="i" viewBox="0 0 24 24"><path d="M17 2l3 3-3 3M4 11V9a4 4 0 0 1 4-4h12M7 22l-3-3 3-3M20 13v2a4 4 0 0 1-4 4H4"/></svg></button>
     </div>
-    <button id="loopClean" hidden></button>
+    <div class="loopRow"><button id="loopClean" hidden></button><button id="loopDel" hidden></button></div>
     <div class="seg" id="speeds"></div>
     <div class="tools">
       <button id="aBtn"><svg class="i" viewBox="0 0 24 24"><path d="M5 20L12 4l7 16M8 14h8"/></svg>Set A</button>
@@ -360,11 +362,11 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24f';
+const APP_VERSION = '2026-12-24g';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
-const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0, cleanMs: 0, lost: 0, pictures: 0, uploads: 0, gaps: 0 } : null;
+const PERF = (() => { try { return localStorage.getItem('prl.perf') === '1'; } catch { return false; } })() ? { outs: 0, stalls: [], stepMs: 0, cleanMs: 0, lost: 0, late: 0, pictures: 0, uploads: 0, gaps: 0 } : null;
 
 /* ---------- storage: IndexedDB for clip files + frames, localStorage for small settings ---------- */
 let db = null;
@@ -888,19 +890,19 @@ class GifClock extends EventTarget {
 }
 const gifClock = new GifClock();
 
-/* GIFs keep their frames as full-resolution JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all.
-   (A video's frames are never saved: they are decoded again from the clip, which is quicker and exact.) */
-const CACHE_MAX = 1.5e9, CACHE_Q = .92;
+/* Frames saved as full-resolution JPEGs in IndexedDB ('fcache': {id: clip#n, clip, n, blob}), at most CACHE_MAX in all: every
+   frame of a GIF, and a video's cleaned frames (its plain ones are decoded again from the clip, which is quicker and exact). */
+const CACHE_MAX = 3e9, GIF_MAX = 750e6, CACHE_Q = .92, CLEAN_Q = .98; // (at .92 a strong shadow lift shows what a JPEG loses)
 let cacheUse = lsGet('cacheUse', {}); // clip id: {bytes, used}
 function cacheCount(id, bytes) { const u = cacheUse[id] ||= { bytes: 0, used: 0 }; u.bytes += bytes; u.used = Date.now(); clearTimeout(cacheCount.h); cacheCount.h = setTimeout(() => lsSet('cacheUse', cacheUse), 2000); }
 function cacheDrop(id) {
   delete cacheUse[id]; lsSet('cacheUse', cacheUse);
   return tx('fcache', 'readwrite', s => { s.index('clip').openKeyCursor(IDBKeyRange.only(id)).onsuccess = e => { const k = e.target.result; if (k) { s.delete(k.primaryKey); k.continue(); } }; }).catch(() => {});
 }
-// make room by clearing the clips not opened for longest (never the one open); one clip may fill at most half
-// the store, so a big one doesn't clear every other clip's frames
-async function cacheRoom(keep) {
-  if ((cacheUse[keep]?.bytes || 0) >= CACHE_MAX / 2) return false;
+// make room by clearing the clips not opened for longest (never the one open); one GIF may fill at most GIF_MAX,
+// so a big one doesn't clear every other clip's frames
+async function cacheRoom(keep, max = GIF_MAX) {
+  if ((cacheUse[keep]?.bytes || 0) >= max) return false;
   let total = Object.values(cacheUse).reduce((a, u) => a + u.bytes, 0);
   for (const [id, u] of Object.entries(cacheUse).sort((a, b) => a[1].used - b[1].used)) {
     if (total < CACHE_MAX) break;
@@ -916,14 +918,13 @@ let eng = null; // the decoder for the clip being viewed (player or gallery)
 function engineFor(c) {
   if (eng && eng.c === c) return eng;
   if (eng) eng.close();
-  const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), tiles: new Map(), mem: new Map(), focus: 0, dir: 1, anchor: -1, tried: new Set(), cleaned: new Map(), noClean: new Set(), job: null, loop: null, busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
+  const E = eng = { c, ix: null, err: null, have: null, done: 0, gops: [], gopOf: null, byTs: new Map(), cursor: 0, jobs: [], waits: new Map(), tiles: new Map(), mem: new Map(), focus: 0, dir: 1, anchor: -1, tried: new Set(), cleaned: new Map(), noClean: new Set(), saved: new Set(), loads: new Map(), job: null, loop: null, busy: false, hold: false, closed: false, chain: Promise.resolve(), pend: 0, pool: [] };
   E.close = () => { E.closed = true; try { E.dec && E.dec.close(); } catch {} giveUp(E); E.job = E.loop = null; for (const m of [E.mem, E.cleaned]) { for (const bm of m.values()) retire(bm); m.clear(); } };
   E.ready = (async () => {
     const ix = c.ix ||= await (c.gif ? gifIndex : readIndex)(c.file);
     const sup = ix.gif || window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
     if (!sup || !(ix.gif || sup.supported)) throw new Error('this phone cannot decode ' + ix.codec + ' frame by frame');
     if (E.closed) return;
-    E.ix = ix;
     // GOPs: from each key frame to the next, in decode order
     const K = []; ix.key.forEach((k, i) => k && K.push(i));
     if (!ix.key[0]) K.unshift(0);
@@ -936,12 +937,16 @@ function engineFor(c) {
     const side = ix.rot % 180 !== 0;
     E.fw = side ? ix.h : ix.w; E.fh = side ? ix.w : ix.h; // a frame, upright
     E.full = E.room = Math.max(4, Math.min(600, Math.floor(MEM_BUDGET / (E.fw * E.fh * 4))));
+    const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
+    if (E.closed) return;
+    E.ix = ix;
+    const saved = keys.map(id => +String(id).split('#').pop()).filter(n => n < ix.count);
+    if (cacheUse[c.id]) cacheCount(c.id, 0);
     if (ix.gif) {
       E.have = new Uint8Array(ix.count);
-      const keys = await tx('fcache', 'readonly', s => s.index('clip').getAllKeys(IDBKeyRange.only(c.id))).catch(() => null) || [];
-      for (const id of keys) { const n = +String(id).split('#').pop(); if (n < ix.count && !E.have[n]) { E.have[n] = 1; E.done++; } }
-      if (cacheUse[c.id]) cacheCount(c.id, 0);
+      for (const n of saved) { E.have[n] = 1; E.done++; }
     } else {
+      E.saved = new Set(saved);
       E.dec = new VideoDecoder({ output: f => out(E, f), error: e => { E.err = e; giveUp(E); } });
       E.dec.configure({ codec: ix.codec, description: ix.desc, optimizeForLatency: true });
     }
@@ -1058,7 +1063,7 @@ async function gifNext(E) {
 }
 // a video's next GOP to decode ahead of you, while paused: the window is re-centred once you have moved a quarter of it
 function ahead(E) {
-  if (E.hold || document.hidden || !med.paused || E.anchor < 0) return null;
+  if (E.hold || document.hidden || !(med.paused || playsClean(E) && lookOff) || E.anchor < 0) return null;
   if (Math.abs(E.focus - E.anchor) > E.room / 4) { E.anchor = E.focus; E.tried.clear(); }
   const a = Math.ceil(E.room * AHEAD);
   for (let i = 0; i < E.room; i++) {
@@ -1239,18 +1244,24 @@ function cleanGL() {
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
   gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.blendFunc(gl.ONE, gl.ONE);
-  return cleanG = { gl, cv, P, fb: gl.createFramebuffer() };
+  return cleanG = { gl, cv, P, fb: gl.createFramebuffer(), near: new Map(), of: null };
+}
+// let go of the frames kept on the graphics chip, but for those that keep(n) says
+function cleanForget(keep = () => false) {
+  if (cleanG) for (const [n, f] of cleanG.near) if (!keep(n)) { f.made.forEach(t => cleanG.gl.deleteTexture(t)); cleanG.near.delete(n); }
 }
 /** Frame n of E cleaned, as a full-resolution bitmap. live() turning false stops it (it then returns null). */
 async function cleanFrame(E, n, live) {
   const imgs = await Promise.all(CLEAN_K.map(k => getFrame(E, n + k).then(retain)));
-  try { return await alignFrames(E, imgs, live); }
+  try { return await alignFrames(E, n, imgs, live); }
   finally { imgs.forEach(release); }
 }
-async function alignFrames(E, imgs, live) {
+async function alignFrames(E, n, imgs, live) {
   const t0 = performance.now();
-  if (!live() || !imgs[0]) return null;
-  const G = cleanGL(), { gl, cv, P, fb } = G, W = E.fw, H = E.fh, made = [];
+  if (!live()) return null;
+  if (E.err && imgs.some((im, i) => !im && n + CLEAN_K[i] >= 0 && n + CLEAN_K[i] < E.ix.count)) throw new Error('its neighbours could not be decoded');
+  if (!imgs[0]) return null;
+  const G = cleanGL(), { gl, cv, P, fb } = G, W = E.fw, H = E.fh, made = [], looping = !!E.loop && E.loop.on;
   const has = imgs.map(im => im && im.width ? 1 : 0), sum = p => CLEAN_K.reduce((a, k, i) => a + has[i] * k ** p, 0);
   if (sum(0) < 3) return null; // nothing to average
   const tex = (w, h, half, mips) => {
@@ -1275,35 +1286,40 @@ async function alignFrames(E, imgs, live) {
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
   const mip = (...ts) => ts.forEach(t => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t.t); gl.generateMipmap(gl.TEXTURE_2D); });
-  const load = im => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.t); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, im); };
+  const load = (im, to) => { gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, to.t); gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, gl.RGBA, gl.UNSIGNED_BYTE, im); };
   const breathe = () => new Promise(r => setTimeout(r)); // let taps and the screen through between frames
-  const src = tex(W, H);
+  // while a loop is cleaned, each frame's sizes (and, up to about 1440p, the frame itself) stay on the graphics chip for
+  // the frames after it: they share all but one of their neighbours
+  if (G.of !== E) { cleanForget(); G.of = E; }
+  cleanForget(m => Math.abs(m - n) <= CLEAN_R);
+  const src = tex(W, H), whole = looping && W * H * 4 * imgs.length <= 160e6;
   try {
     // 1. sizes: level l is 1 / 2^l of the frame; those from lo to hi are used
     const side = Math.min(W, H), lo = Math.max(0, Math.round(Math.log2(side / 400))), hi = Math.max(lo, Math.floor(Math.log2(side / 40)));
     const size = l => [Math.max(1, W >> l), Math.max(1, H >> l)], M = [], tmp = [];
     for (let l = 1; l < lo; l++) tmp[l] = tex(...size(l), 1);
+    const [sw, sh] = size(hi), small = [], full = [];
     for (let i = 0; i < imgs.length; i++) {
-      if (!has[i]) { M.push(M[0]); continue; }
-      load(imgs[i]);
-      let from = src, lum = [3.4016, 11.4432, 1.1552]; // (brightness, 0..16)
-      const L = [];
-      for (let l = lo ? 1 : 0; l <= hi; l++) {
-        const to = l < lo ? tmp[l] : L[l] = tex(...size(l), 1);
-        if (l) pass(P.down, { s: from }, { px: [1 / from.w, 1 / from.h], lum }, to);
-        else pass(P.down, { s: from }, { px: [0, 0], lum }, to);
-        from = to; lum = [1, 0, 0];
+      if (!has[i]) { M.push(M[0]); small.push(null); continue; }
+      let f = G.near.get(n + CLEAN_K[i]);
+      if (!f) {
+        const from0 = made.length, pic = whole ? tex(W, H) : src, L = [];
+        load(imgs[i], pic);
+        let from = pic, lum = [3.4016, 11.4432, 1.1552]; // (brightness, 0..16)
+        for (let l = lo ? 1 : 0; l <= hi; l++) {
+          const to = l < lo ? tmp[l] : L[l] = tex(...size(l), 1);
+          pass(P.down, { s: from }, { px: l ? [1 / from.w, 1 / from.h] : [0, 0], lum }, to);
+          from = to; lum = [1, 0, 0];
+        }
+        const px = new Float32Array(sw * sh * 4); // the smallest size, to find cuts with
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, L[hi].t, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
+        gl.readPixels(0, 0, sw, sh, gl.RGBA, gl.FLOAT, px);
+        G.near.set(n + CLEAN_K[i], f = { L, px, pic: whole && pic, made: made.splice(from0) });
+        await breathe(); if (!live()) return null;
       }
-      M.push(L);
-      await breathe(); if (!live()) return null;
+      M.push(f.L); small.push(f.px); full[i] = f.pic;
     }
     // a cut near this frame: leave out the frames past it (where the smallest picture jumps far more than between the others)
-    const [sw, sh] = size(hi), small = M.map((L, i) => {
-      if (!has[i]) return null;
-      const px = new Float32Array(sw * sh * 4);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, L[hi].t, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, null, 0);
-      gl.readPixels(0, 0, sw, sh, gl.RGBA, gl.FLOAT, px); return px;
-    });
     const step = CLEAN_K.map((k, i) => { // how much frame k differs from the one next to it, on the way to this frame
       const a = small[i], b = k && small[CLEAN_K.indexOf(k - Math.sign(k))]; if (!a || !b) return Infinity;
       let d = 0; for (let j = 0; j < a.length; j += 4) d += Math.abs(a[j] - b[j]); return d * 4 / a.length;
@@ -1312,7 +1328,6 @@ async function alignFrames(E, imgs, live) {
     for (const dir of [-1, 1]) for (let k = 1, cut = false; k <= CLEAN_R; k++) { const i = CLEAN_K.indexOf(k * dir); cut ||= step[i] > jump; if (cut) has[i] = 0; }
     if (sum(0) < 3) return null;
     // 2. the movement (a size's own textures go once it is done)
-    const keep = new Set(M.flatMap(L => L.map(t => t.t)));
     let U = tex(1, 1, 1); pass(P.grow, { U: src }, { k: [0, 0, 0, 0] }, U);
     for (let l = hi; l >= lo; l--) {
       const [w, h] = size(l), px = [1 / w, 1 / h], ms = Object.fromEntries(M.map((L, i) => ['m' + i, L[l]]));
@@ -1328,7 +1343,7 @@ async function alignFrames(E, imgs, live) {
         pass(P.solve, { a, b, U, U0 }, { m: [sum(2), sum(4)], lim: (l === hi ? 4 : .7) / CLEAN_R }, V[it % 2]);
         U = V[it % 2];
       }
-      made.filter(t => t !== src.t && t !== U.t && !keep.has(t)).forEach(t => { gl.deleteTexture(t); made.splice(made.indexOf(t), 1); });
+      made.filter(t => t !== src.t && t !== U.t).forEach(t => { gl.deleteTexture(t); made.splice(made.indexOf(t), 1); });
       await breathe(); if (!live()) return null;
     }
     // 3. the average
@@ -1338,11 +1353,11 @@ async function alignFrames(E, imgs, live) {
     pass(P.diff, { ...ms, U }, { has, px, cap: .5 }, ...Dg); mip(...Dg);
     for (let i = 0; i < imgs.length; i++) {
       if (!has[i]) continue;
-      load(imgs[i]);
+      if (!full[i]) load(imgs[i], src);
       if (i) gl.enable(gl.BLEND);
-      pass(P.add, { s: src, U, D: D[i > 4 ? 1 : 0], A: Dg[0], B: Dg[1] }, { which: [0, 1, 2, 3].map(j => +(j === (i + 3) % 4)), k: CLEAN_K[i], px, sz: [W, H] }, acc);
+      pass(P.add, { s: full[i] || src, U, D: D[i > 4 ? 1 : 0], A: Dg[0], B: Dg[1] }, { which: [0, 1, 2, 3].map(j => +(j === (i + 3) % 4)), k: CLEAN_K[i], px, sz: [W, H] }, acc);
       gl.disable(gl.BLEND);
-      await breathe(); if (!live()) return null;
+      if (!full[i]) { await breathe(); if (!live()) return null; }
     }
     cv.width = W; cv.height = H;
     pass(P.done, { s: acc }, {});
@@ -1352,30 +1367,90 @@ async function alignFrames(E, imgs, live) {
     return img;
   } finally {
     made.forEach(t => gl.deleteTexture(t));
+    if (!looping) cleanForget();
     cv.width = cv.height = 1;
   }
 }
-/* Cleaned frames are kept (E.cleaned) for the few frames around where you are and for a whole A–B loop (E.loop). They share
-   the memory of the decoded frames: the more of them there are, the fewer decoded frames are held (at least the 9 or so that
-   cleaning one takes). */
-const spare = E => Math.min(10, E.full), aheadOf = E => E.full < 20 ? 1 : 3; // how many frames are cleaned ahead of you
-const inLoop = (E, n) => !!E.loop && n >= E.loop.a && n <= E.loop.b;
+/* Cleaned frames are held in memory (E.cleaned) around where you are: a few when stepping, as many as fit when a clean A–B loop
+   (E.loop) plays. They share the memory of the decoded frames: the more of them there are, the fewer decoded frames are held.
+   The frames of a loop are also saved (E.saved, in 'fcache'), so they are cleaned only once. */
+const spare = E => Math.min(10, E.full), aheadOf = E => E.full < 20 ? 1 : 3; // decoded frames cleaning one takes; how many are cleaned ahead of you
+const playsClean = E => !!E.loop && E.loop.ready && E.focus >= E.loop.a && E.focus <= E.loop.b;
+// how many frames of the loop are held: nearly all the memory, unless decoded frames are wanted (outside the loop, or for Before)
+const loopRoom = E => Math.max(2, E.full - 1 - (lookOff ? Math.max(spare(E), E.full - 8) : playsClean(E) ? 2 : spare(E)));
 function fitClean(E) {
-  const far = n => { const d = (n - E.focus) * E.dir; return d >= 0 ? d : -2 * d; };
-  const loose = [...E.cleaned.keys()].filter(n => !inLoop(E, n)).sort((x, y) => far(x) - far(y));
-  for (const n of loose.slice(E.loop ? 1 : aheadOf(E) + 2)) { retire(E.cleaned.get(n)); E.cleaned.delete(n); }
-  E.room = Math.max(spare(E), E.full - E.cleaned.size);
+  const L = playsClean(E) && E.loop, len = L && L.b - L.a + 1;
+  const far = n => { let d = (n - E.focus) * E.dir; if (L && n >= L.a && n <= L.b) { d = (d + len) % len; return Math.min(d, 4 * (len - d)); } return d >= 0 ? d : -2 * d; };
+  const list = [...E.cleaned.keys()].sort((x, y) => far(x) - far(y));
+  for (const n of list.slice(L ? loopRoom(E) : E.loop ? 1 : aheadOf(E) + 2)) { retire(E.cleaned.get(n)); E.cleaned.delete(n); }
+  E.room = Math.max(L && !lookOff ? 2 : spare(E), E.full - E.cleaned.size);
   trim(E, E.focus);
 }
+// while the loop is on: load the frames coming up, round from B to A
+function fillLoop(E) {
+  fitClean(E);
+  if (!playsClean(E)) return;
+  const { a, b } = E.loop, len = b - a + 1, room = loopRoom(E), k = room >= len ? len : Math.ceil(room * .7);
+  for (let i = 0; i < k && E.loads.size < 4; i++) {
+    const n = a + ((E.focus - a + i * E.dir) % len + len) % len;
+    if (E.saved.has(n) && !E.cleaned.has(n)) loadClean(E, n);
+  }
+}
+// JPEGs are unpacked away from the page, so playing stays smooth
+let unpackers = null;
+function unpack(blob) {
+  unpackers ||= [0, 1].map(() => {
+    const w = new Worker(URL.createObjectURL(new Blob(['let p = Promise.resolve(); onmessage = e => p = p.then(async () => { const b = await createImageBitmap(e.data).catch(() => null); postMessage(b, b ? [b] : []); });'], { type: 'text/javascript' })));
+    w.asks = []; w.onmessage = e => w.asks.shift()(e.data); return w;
+  });
+  return new Promise(res => { const w = unpackers[+(unpackers[1].asks.length < unpackers[0].asks.length)]; w.asks.push(res); w.postMessage(blob); });
+}
+/** Cleaned frame n from the store (null, and no longer listed, if it isn't there after all). */
+function loadClean(E, n) {
+  if (E.loads.has(n)) return E.loads.get(n);
+  const p = tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)).then(r => r && unpack(r.blob)).catch(() => null).then(img => {
+    E.loads.delete(n);
+    if (E.closed) { img?.close(); return null; }
+    if (img) { E.cleaned.set(n, img); fitClean(E); vDirty = true; } else E.saved.delete(n);
+    wake();
+    return img;
+  });
+  E.loads.set(n, p);
+  return p;
+}
+/** Save cleaned frame n; false if the phone has no room for it, also without the frames of the clips not opened for longest. */
+async function saveClean(E, n, img) {
+  const blob = await toBlob(grab(img, 0), CLEAN_Q);
+  while (blob && !E.closed) {
+    try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.saved.add(n); cacheCount(E.c.id, blob.size); wake(); return true; }
+    catch (e) {
+      const old = Object.entries(cacheUse).filter(([id]) => id !== E.c.id).sort((x, y) => x[1].used - y[1].used)[0];
+      if (!e || e.name !== 'QuotaExceededError' || !old) return false;
+      await cacheDrop(old[0]);
+    }
+  }
+  return false;
+}
+// delete the clip's saved cleaned frames, but for those from a to b
+async function dropSaved(E, a = 0, b = -1) {
+  const out = [...E.saved].filter(n => n < a || n > b), u = cacheUse[E.c.id]; if (!out.length) return;
+  if (out.length === E.saved.size) { E.saved.clear(); return cacheDrop(E.c.id); }
+  if (u) cacheCount(E.c.id, -u.bytes * out.length / E.saved.size);
+  out.forEach(n => E.saved.delete(n));
+  await tx('fcache', 'readwrite', s => out.forEach(n => s.delete(E.c.id + '#' + n))).catch(() => {});
+}
 /** Frame n cleaned (null if it can't be). One frame is cleaned at a time: asking for another stops the one under way. */
+let cleaning = Promise.resolve();
 function cleanOf(E, n) {
   if (E.cleaned.has(n)) return Promise.resolve(E.cleaned.get(n));
+  if (E.saved.has(n)) return loadClean(E, n).then(img => img || E.closed ? img : cleanOf(E, n));
   if (E.job && E.job.n === n) return E.job.p;
   const J = E.job = { n }, live = () => E.job === J && !E.closed;
-  J.p = cleanFrame(E, n, live).catch(e => { if (live()) toast('Could not clean this frame: ' + e.message, 5000); return null; }).then(img => {
+  // (a stopped one is let finish first: they share the graphics chip's textures)
+  J.p = cleaning = cleaning.then(() => live() ? cleanFrame(E, n, live) : null).catch(e => { J.failed = true; if (live() && !(E.loop && E.loop.on)) toast('Could not clean this frame: ' + e.message, 5000); return null; }).then(img => {
     if (!live()) { img?.close(); return null; }
     E.job = null; vDirty = true; wake();
-    if (img) { E.cleaned.set(n, img); fitClean(E); } else E.noClean.add(n);
+    if (img) { E.cleaned.set(n, img); fitClean(E); } else if (!(J.failed && E.loop && E.loop.on)) E.noClean.add(n);
     return img;
   });
   return J.p;
@@ -1396,8 +1471,11 @@ function openClip(c, startFrame) {
   med.pause(); dropLoop();
   stopPictures();
   const session = ++viewerSession;
-  if (PERF) PERF.pictures = PERF.uploads = PERF.gaps = 0;
+  if (PERF) PERF.pictures = PERF.uploads = PERF.gaps = PERF.late = 0;
   pendingFrame = null; vDirty = true; vcv.hidden = true;
+  // The saved range and delete confirmation belong to the previous clip until the new index loads.
+  $('loopClean').hidden = $('loopDel').hidden = true;
+  $('loopDel').dataset.armed = '';
   stopped = { n: -1, t: 0 };
   cur = c; dur = c.dur || 0; showBitmap(null); req = '';
   const E = engineFor(c);
@@ -1702,7 +1780,10 @@ function wantExact() {
   const gif = med === gifClock; // a GIF is always shown from its frames, playing too; so is a clean loop
   if (!(med.paused || gif) || !eng || eng.c !== cur || !eng.ix) return;
   const n = curN(), E = eng, img = gif && !cur.gif && !lookOff && E.cleaned.get(n);
+  if (E.loop && E.loop.ready && !med.paused && (n < E.loop.a || n > E.loop.b)) return; // (just past B: loopCheck goes back to A)
+  if (gif && !cur.gif && n !== E.focus) { E.dir = !med.paused || n > E.focus ? 1 : -1; E.focus = n; }
   if (img) { if (!shown || shown.img !== img) { showBitmap({ n, img, clean: true }); req = ''; vDirty = true; } return; }
+  if (gif && !lookOff && playsClean(E) && E.saved.has(n)) { if (PERF && !med.paused && PERF.lateN !== n) { PERF.lateN = n; PERF.late++; } return; } // (on its way: the last frame stays)
   if (n === req.n || (shown?.n === n && !shown.clean)) return;
   const request = req = { n };
   const t0 = performance.now();
@@ -1737,42 +1818,67 @@ function wantClean() {
   }
 }
 
-/* A clean A–B loop: every frame from A to B is cleaned once and kept, then played from memory by gifClock instead of the
+/* A clean A–B loop: every frame from A to B is cleaned once and saved, then played from the store by gifClock instead of the
    video. L: { sa, sb (A and B as they were), a, b (first and last frame), on (cleaning now), at (the frame you were on),
    ready, t0, n0 (when this cleaning began, and with how many done) } */
-const loopMax = E => E.full - spare(E) - 1;
+const LOOP_PIXELS = 1920 * 1080 * 905; // 30 s of 1080p at 30 fps; at other sizes and speeds, what takes as much room and work
+const loopMax = E => Math.floor(LOOP_PIXELS / (E.fw * E.fh));
 function loopSpan() { // the frames from A to B, or null
   const s = cur && cs(), E = eng;
-  if (!s || s.a == null || s.b == null || !cleanOn(cur) || !E || E.c !== cur || !E.ix || E.err) return null;
+  if (!db || !s || s.a == null || s.b == null || !cleanOn(cur) || !E || E.c !== cur || !E.ix || E.err && !E.loop) return null;
   const a = frameAt(s.a), b = Math.max(a, frameAt(s.b - 1e-4));
   return { a, b, n: b - a + 1 };
 }
-const loopDone = (E, L) => { let k = 0; for (let n = L.a; n <= L.b; n++) k += E.cleaned.has(n); return k; };
+const loopDone = (E, { a, b }) => { let k = 0; for (let n = a; n <= b; n++) k += E.saved.has(n); return k; };
+const pageShown = () => new Promise(r => { const f = () => { if (!document.hidden) { document.removeEventListener('visibilitychange', f); r(); } }; document.addEventListener('visibilitychange', f); f(); });
 async function makeLoop() {
   const E = eng, s = cs(), { a, b } = loopSpan();
   pause(); await settled();
   if (eng !== E || E.c !== cur) return;
-  const L = E.loop ||= { sa: s.a, sb: s.b, a, b };
-  Object.assign(L, { on: true, at: curN(), t0: performance.now(), n0: loopDone(E, L) });
+  const L = E.loop = { sa: s.a, sb: s.b, a, b, on: true, at: curN(), t0: performance.now(), n0: 0 };
   const live = () => E.loop === L && L.on && !E.closed;
-  E.dir = 1;
-  for (let n = a; n <= b && live();) {
-    if (E.cleaned.has(n)) { n++; continue; }
-    if (E.job) { await E.job.p; continue; } // (a still being saved goes first)
-    E.focus = n; E.noClean.delete(n);
-    const img = await cleanOf(E, n);
-    if (!live()) return;
-    if (img) continue;
-    if (E.noClean.has(n)) { dropLoop(); toast('This loop could not be cleaned'); return; }
-  }
+  const stop = msg => { L.on = false; E.job = null; E.focus = curN(); wake(); toast(msg, 7000); };
+  L.n0 = loopDone(E, L);
+  let awake = null; // keeps the phone from locking itself
+  const keepAwake = async () => { awake = await navigator.wakeLock?.request('screen').catch(() => null); if (!live()) awake?.release(); };
+  try {
+    if (L.n0 < b - a + 1) {
+      keepAwake();
+      if (E.saved.size - L.n0 + b - a + 1 > loopMax(E)) await dropSaved(E, a, b); // an earlier loop makes way
+    }
+    E.dir = 1;
+    for (let n = a, fails = 0; n <= b && live();) {
+      if (E.saved.has(n)) { n++; continue; }
+      if (document.hidden) { await pageShown(); keepAwake(); L.t0 = performance.now(); L.n0 = loopDone(E, L); continue; } // (the phone lets nothing run meanwhile)
+      if (E.job) { await E.job.p; continue; } // (a still being saved goes first)
+      if (n % 30 === 0) await cacheRoom(E.c.id, Infinity);
+      E.focus = n; E.noClean.delete(n);
+      const img = await cleanOf(E, n) || (E.noClean.has(n) ? await getFrame(E, n) : null); // (a frame alone between two cuts stays as it is)
+      if (!live()) return;
+      if (img && await saveClean(E, n, img)) { fails = 0; n++; continue; }
+      if (!live() || document.hidden) continue;
+      if (img) return stop('The phone could not save more cleaned frames, probably because it has no room left. What is done is kept: free some space, then carry on, or move B closer.');
+      if (E.err && loopDone(E, L) > L.n0) { // the phone took the decoder away (it may while you are in another app): start it again
+        const at = L.at; L.on = false; engClose(); showBitmap(null); req = '';
+        const E2 = engineFor(cur); await E2.ready;
+        if (eng === E2 && E2.ix && med === vid && curN() === at && loopSpan()) return makeLoop();
+        return;
+      }
+      if (++fails > 3 || E.err) return stop('Cleaning stopped. What is done is kept: tap to carry on.');
+      await new Promise(r => setTimeout(r, 1000)); // (short of memory, or just back from another app)
+    }
+  } finally { awake?.release(); awake = null; cleaning.then(() => { if (!(eng && eng.loop && eng.loop.on)) cleanForget(); }); }
   if (!live()) return;
+  // from here the loop plays from the store, once its first frames are in
   L.on = false; L.ready = true;
-  // from here the loop plays from memory
+  E.focus = L.at >= a && L.at <= b ? L.at : a;
+  fillLoop(E); await Promise.all(E.loads.values());
+  if (E.loop !== L || eng !== E) return;
   gifClock.reset({ dur, w: vid.videoWidth, h: vid.videoHeight });
-  med = gifClock; E.focus = L.at; goFrame(L.at); applyRate(); vDirty = true;
+  med = gifClock; goFrame(E.focus); applyRate(); vDirty = true;
   play();
 }
-/** Let the clean loop go: its memory is freed and the video plays again. */
+/** Let the clean loop go: its memory is freed and the video plays again (the saved frames stay). */
 function dropLoop() {
   const E = eng, L = E && E.loop; if (!L) return;
   if (L.on) E.job = null;
@@ -1788,25 +1894,35 @@ function checkLoop() {
   const s = cs();
   if (s.a !== L.sa || s.b !== L.sb || !cleanOn(cur)) dropLoop();
   else if (L.on && (!med.paused || curN() !== L.at)) { L.on = false; E.job = null; E.focus = curN(); }
+  else if (L.ready) fillLoop(E);
 }
+const roughly = s => s > 90 ? `${Math.round(s / 60)} min` : `${Math.ceil(s)} s`;
 function renderLoop() {
-  const sp = loopSpan(), E = eng, L = E && E.loop, btn = $('loopClean');
+  const sp = loopSpan(), E = eng, L = E && E.loop, btn = $('loopClean'), del = $('loopDel');
+  del.hidden = !E || E.c !== cur || !E.saved.size || !cleanOn(cur) || !!L && L.on;
+  if (!del.hidden && !del.dataset.armed) setText(del, `Delete ${mb((cacheUse[cur.id] || { bytes: 0 }).bytes)}`);
   btn.hidden = !sp; if (!sp) return;
-  const max = loopMax(E), done = L && !L.ready ? loopDone(E, L) : 0, long = sp.n > max && !L;
+  const max = loopMax(E), done = loopDone(E, sp), long = sp.n > max && !L;
   btn.disabled = long || sp.n < 2; btn.classList.toggle('on', !!L && !!L.ready);
   let t = `Clean this A–B loop · ${sp.n} frames`;
-  if (long) t = `A–B is ${sp.n} frames. Up to ${max} (${(max / fps).toFixed(1)} s) fit as a clean loop`;
+  if (long) t = `A–B is ${(sp.n / fps).toFixed(1)} s. Up to ${(max / fps).toFixed(1)} s of this clip can be a clean loop`;
   else if (L && L.ready) t = 'Clean loop on, without sound · tap to turn off';
   else if (L && L.on) {
-    const k = done - L.n0, left = k ? Math.ceil((performance.now() - L.t0) / k * (sp.n - done) / 1000) : 0;
-    t = `Cleaning ${done} of ${sp.n}${left ? ` · about ${left} s left` : ''} · tap to stop`;
-  } else if (L) t = `Carry on cleaning · ${done} of ${sp.n} done`;
+    const k = done - L.n0;
+    t = `Cleaning ${done} of ${sp.n}${k > 0 ? ` · about ${roughly((performance.now() - L.t0) / k * (sp.n - done) / 1000)} left` : ''} · tap to stop`;
+  } else if (done === sp.n) t = 'Play the clean loop';
+  else if (done) t = `Carry on cleaning · ${done} of ${sp.n} done`;
   setText(btn, t);
 }
 $('loopClean').onclick = () => {
   const E = eng, L = E.loop;
   wake();
   if (L && L.ready) dropLoop(); else if (L && L.on) { L.on = false; E.job = null; E.focus = curN(); } else makeLoop();
+};
+$('loopDel').onclick = () => { // (a second tap deletes: they took a while to make)
+  const d = $('loopDel'), E = eng;
+  if (!d.dataset.armed) { d.dataset.armed = '1'; d.textContent = 'Delete?'; setTimeout(() => { d.dataset.armed = ''; wake(); }, 2500); return; }
+  d.dataset.armed = ''; dropLoop(); dropSaved(E); wake();
 };
 
 /* hide the controls: only a slim strip with ◀ play ▶ and show stays */
@@ -2477,7 +2593,6 @@ function lookLost() {
   const E = eng;
   if (E && E.ix && !E.ix.gif) {
     E.full = Math.max(spare(E), E.full >> 1);
-    if (E.loop) { dropLoop(); toast('The phone ran low on graphics memory, so the clean loop was let go', 5000); }
     fitClean(E);
   }
 }
@@ -2866,7 +2981,7 @@ function perfReadout() {
       ix ? `${ix.gif ? 'GIF' : ix.codec} ${E.fw}×${E.fh} · ${Math.round(ix.fps)} fps · ${ix.count} frames · ~${Math.round(ix.count / E.gops.length)} per GOP` : 'no clip open',
       E ? `in memory ${E.mem.size}/${E.room} frames (${Math.round(E.mem.size * E.fw * E.fh * 4 / 1e6)} MB)` : '',
       `decoding ${(PERF.outs - outs) * 2} frames/s · last step ${Math.round(PERF.stepMs)} ms`,
-      E && E.cleaned.size ? `cleaned ${E.cleaned.size} frames · last one took ${Math.round(PERF.cleanMs)} ms` : '',
+      E && E.cleaned.size ? `cleaned ${E.cleaned.size} frames · last one took ${Math.round(PERF.cleanMs)} ms · ${PERF.late} late` : '',
       `graphics lost: ${PERF.lost} · queue ${E?.dec?.decodeQueueSize ?? 0} · pending ${E?.pend ?? 0}`,
       `callbacks ${PERF.pictures} · gaps ${PERF.gaps} · uploads ${PERF.uploads} · ${vcv.hidden ? 'native' : vcv.width + '×' + vcv.height}`,
       `stalls over 50 ms in 10 s: ${PERF.stalls.length}` + (q ? ` · dropped ${q.droppedVideoFrames}/${q.totalVideoFrames}` : ''),

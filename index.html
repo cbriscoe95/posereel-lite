@@ -152,7 +152,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 .prog.busy{background-image:linear-gradient(90deg,transparent,rgba(255,255,255,.12),transparent);background-size:40% 100%;background-repeat:no-repeat;animation:sweep 1.3s linear infinite}
 @keyframes sweep{from{background-position:-60% 0}to{background-position:160% 0}}
 /* frame gallery: --cols tiles across (size buttons or pinch) */
-#gScroll{padding-left:calc(var(--sl) + 4px);padding-right:calc(var(--sr) + 4px);touch-action:pan-y}
+#gScroll{overflow-anchor:none;padding-left:calc(var(--sl) + 4px);padding-right:calc(var(--sr) + 4px);touch-action:pan-y}
 .fgrid{display:grid;grid-template-columns:repeat(var(--cols,3),minmax(0,1fr));gap:3px}
 .fgrid button{padding:0;min-height:0;min-width:0;border:0;border-radius:6px;overflow:hidden;position:relative;display:block;background:#000}
 .fgrid img{display:block;width:100%;aspect-ratio:3/4;object-fit:cover;filter:var(--look,none);transform:rotate(var(--turn,0deg))}
@@ -327,7 +327,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-20a';
+const APP_VERSION = '2026-12-24a';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -636,43 +636,39 @@ function show(view, keep) {
 $('tabClips').onclick = () => show('clipsView');
 $('tabGallery').onclick = () => show('galleryView');
 
-/* ---------- pinch to zoom: two fingers zoom around their midpoint, one finger pans while zoomed ---------- */
+/* ---------- zoom and pan: two fingers zoom around their midpoint, one finger pans while zoomed. No taps, so nothing
+   happens by accident. Each move is measured from the one before, and afresh whenever a finger lands or lifts, so the
+   picture never jumps and follows the fingers again at once after reaching a limit ---------- */
 function makeZoom(el, target, fitBtn) {
-  const z = { s: 1, x: 0, y: 0, pts: new Map(), pinch: null };
-  const pos = e => { const r = el.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  const z = { s: 1, x: 0, y: 0, pts: new Map() };
+  let was = null;
   z.apply = () => {
     target.style.transform = z.s === 1 ? '' : `translate(${z.x}px,${z.y}px) scale(${z.s})`;
     if (fitBtn) fitBtn.hidden = z.s === 1;
   };
   z.clamp = () => {
     const W = el.clientWidth, H = el.clientHeight;
-    if (z.s <= 1.01) { z.s = 1; z.x = z.y = 0; return; }
     z.x = Math.min(0, Math.max(W - W * z.s, z.x)); z.y = Math.min(0, Math.max(H - H * z.s, z.y));
   };
   z.reset = () => { z.s = 1; z.x = z.y = 0; z.apply(); };
-  // returns true when this pointer starts a pinch
-  z.down = e => {
-    z.pts.set(e.pointerId, pos(e));
-    if (z.pts.size !== 2) return false;
-    const [a, b] = [...z.pts.values()];
-    z.pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, m: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, s: z.s, x: z.x, y: z.y };
-    return true;
+  // where the fingers are: their midpoint and how far apart (one finger: 1)
+  const grip = () => {
+    const [a, b = a] = z.pts.values(), r = el.getBoundingClientRect();
+    return { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top, d: a === b ? 1 : Math.hypot(a.x - b.x, a.y - b.y) || 1 };
   };
-  // returns true while pinching
-  z.move = e => {
-    if (!z.pts.has(e.pointerId)) return false;
-    z.pts.set(e.pointerId, pos(e));
-    if (!z.pinch || z.pts.size < 2) return false;
-    const [a, b] = [...z.pts.values()], p = z.pinch;
-    const d = Math.hypot(a.x - b.x, a.y - b.y), m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
-    const s = Math.min(10, Math.max(1, p.s * d / p.d));
-    const cx = (p.m.x - p.x) / p.s, cy = (p.m.y - p.y) / p.s;
-    z.s = s; z.x = m.x - cx * s; z.y = m.y - cy * s;
-    z.clamp(); z.apply(); return true;
+  const at = e => z.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  el.onpointerdown = e => { el.setPointerCapture(e.pointerId); at(e); was = grip(); };
+  el.onpointermove = e => {
+    if (!z.pts.has(e.pointerId)) return;
+    at(e);
+    const g = grip(), s = Math.min(10, Math.max(1, z.s * g.d / was.d)), k = s / z.s;
+    z.x = g.x - (was.x - z.x) * k; z.y = g.y - (was.y - z.y) * k; z.s = s;
+    was = g; z.clamp(); z.apply();
   };
-  z.up = e => { z.pts.delete(e.pointerId); if (z.pts.size < 2) z.pinch = null; };
-  z.pan = (dx, dy, base) => { z.x = base.x + dx; z.y = base.y + dy; z.clamp(); z.apply(); };
-  el.addEventListener('gesturestart', e => e.preventDefault());
+  el.onpointerup = el.onpointercancel = e => {
+    z.pts.delete(e.pointerId);
+    if (z.pts.size) was = grip(); else if (z.s <= 1.01) z.reset();
+  };
   if (fitBtn) { fitBtn.onpointerdown = e => e.stopPropagation(); fitBtn.onclick = z.reset; }
   return z;
 }
@@ -1303,19 +1299,6 @@ function wantExact() {
   });
 }
 
-/* the picture only zooms (two fingers) and pans (one finger, when zoomed in): no taps, so nothing happens by accident */
-function panZoom(el, z) {
-  let g = null;
-  el.onpointerdown = e => {
-    el.setPointerCapture(e.pointerId);
-    if (z.down(e) || z.pts.size > 1) { g = null; return; }
-    g = { x: e.clientX, y: e.clientY, base: { x: z.x, y: z.y } };
-  };
-  el.onpointermove = e => { if (!z.move(e) && g && z.s > 1) z.pan(e.clientX - g.x, e.clientY - g.y, g.base); };
-  el.onpointerup = el.onpointercancel = e => { z.up(e); g = null; };
-}
-panZoom(stage, vZ);
-
 /* hide the controls: only a slim strip with ◀ play ▶ and show stays */
 function setMini(on) {
   lsSet('mini', on);
@@ -1428,13 +1411,27 @@ function setCols(n) {
   for (const b of $('gSize').children) b.classList.toggle('on', +b.dataset.c === n);
   refreshLook();
 }
-$('gSize').onclick = e => { const b = e.target.closest('[data-c]'); if (b) setCols(+b.dataset.c); };
+// the tile at a point of the screen, and changing the size with that tile kept there
+const tileAt = (x, y) => [...$('fgrid').children].find(el => { const r = el.getBoundingClientRect(); return r.bottom >= y && r.right >= x; });
+function sizeTiles(n, el, y) {
+  const a = el && el.getBoundingClientRect();
+  setCols(n);
+  if (!el) return;
+  const b = el.getBoundingClientRect();
+  $('gScroll').scrollTop += b.top + (y - a.top) / a.height * b.height - y;
+}
+$('gSize').onclick = e => {
+  const b = e.target.closest('[data-c]'); if (!b) return;
+  const r = $('gScroll').getBoundingClientRect(), y = r.top + r.height / 2;
+  sizeTiles(+b.dataset.c, tileAt(r.left + r.width / 2, y), y);
+};
 let gp = null;
-$('gScroll').addEventListener('touchstart', e => { if (e.touches.length === 2) gp = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); }, { passive: true });
+const spread = ({ 0: a, 1: b }) => ({ d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), x: (a.clientX + b.clientX) / 2, y: (a.clientY + b.clientY) / 2 });
+$('gScroll').addEventListener('touchstart', e => { if (e.touches.length === 2) { gp = spread(e.touches); gp.el = tileAt(gp.x, gp.y); } }, { passive: true });
 $('gScroll').addEventListener('touchmove', e => {
   if (e.touches.length !== 2 || !gp) return;
-  const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
-  if (d / gp > 1.3 || d / gp < 0.77) { setCols(galCols() + (d > gp ? -1 : 1)); gp = d; }
+  const { d, y } = spread(e.touches);
+  if (d / gp.d > 1.3 || d / gp.d < 0.77) { sizeTiles(galCols() + (d > gp.d ? -1 : 1), gp.el, y); gp.d = d; }
 }, { passive: true });
 $('gScroll').addEventListener('touchend', e => { if (e.touches.length < 2) gp = null; });
 function clearThumbs() {
@@ -1536,7 +1533,6 @@ function closeLb() {
 }
 $('lbClose').onclick = closeLb;
 const lbStage = $('lbStage'), lbZ = makeZoom(lbStage, $('lbZoom'), $('lbFit'));
-panZoom(lbStage, lbZ);
 const lbStep = k => { if (lb.i + k >= 0 && lb.i + k < gal.list.length) openFrame(lb.i + k); };
 holdRepeat($('lbPrev'), () => lbStep(-1), 90); holdRepeat($('lbNext'), () => lbStep(1), 90);
 const lbFull = async () => { const n = gal.list[lb.i]; return lb.raw || grab(await frameImg(engineFor(gal.clip), n), galSet(gal.clip).turn || 0); };
@@ -1804,8 +1800,9 @@ function drawLook() {
   const s = cur && !lookOff ? cs() : null, W = vid.offsetWidth, H = vid.offsetHeight;
   const exact = shown && shown.img.width && (med === gifClock || med.paused && shown.n === curN()) ? shown : null, src = exact ? exact.img : vid;
   const side = s && s.turn % 180 !== 0;
-  // as sharp as the screen shows it, zoom included, up to the picture's own pixels (a playing video: at most about 1.2 million)
-  const k = Math.min((devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
+  // as sharp as the screen shows it, zoom included, up to the picture's own pixels (a playing video: at most about 1.2 million);
+  // all of them during a pinch, so it is drawn once and not again at every step of the zoom
+  const k = Math.min(vZ.pts.size > 1 ? Infinity : (devicePixelRatio || 1) * vZ.s, exact ? Infinity : Math.sqrt(1.2e6 / Math.max(1, W * H)), (src.videoWidth || src.width || W) / Math.max(1, W));
   const w = Math.max(1, Math.round(W * k)), h = Math.max(1, Math.round(H * k));
   const ops = s && (s.cv || s.adj) ? lookOps(s, side ? w : h) : null;
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W ? glFor(vcv) : null;

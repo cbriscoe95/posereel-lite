@@ -1056,7 +1056,11 @@ async function run(E) {
       // tiles asked for in this GOP that did not come out: let the gallery move on
       for (const n of E.gops[g].frames) { const w = E.tiles.get(n); if (w && asked.has(n) && !gal.making.has(n)) { E.tiles.delete(n); w.forEach(r => r(null)); } }
     }
-  } catch (e) { E.err = e; giveUp(E); } finally { E.busy = false; }
+  } catch (e) {
+    E.err = e; giveUp(E);
+    if (E.dec && E.dec.state !== 'closed') E.dec.close();
+    if (!E.closed && eng === E) toast('Exact decoding stopped. Reopen the clip to retry.');
+  } finally { E.busy = false; }
 }
 async function decodeGop(E, g) {
   const { a, b } = E.gops[g], ix = E.ix;
@@ -1075,7 +1079,9 @@ async function decodeGop(E, g) {
     if (E.pend >= 2) await E.chain;
     if (E.closed || E.err) return;
     // Give the decoder a chance to drain before queuing another burst.
-    if (E.dec.decodeQueueSize >= 8) {
+    const deadline = performance.now() + 5000;
+    while (!E.closed && !E.err && E.dec.decodeQueueSize >= 8) {
+      if (performance.now() > deadline) throw new Error('decoder stalled');
       await new Promise(resolve => {
         const done = () => { clearTimeout(timer); E.dec.removeEventListener('dequeue', done); resolve(); };
         const timer = setTimeout(done, 32);
@@ -1086,7 +1092,15 @@ async function decodeGop(E, g) {
     if ((E.hold || document.hidden || !med.paused) && !E.waits.size && !E.tiles.size) break;
     E.dec.decode(new EncodedVideoChunk({ type: i === a ? 'key' : 'delta', timestamp: Math.round(ix.pts[i] * 1e6 / ix.scale), data: buf.subarray(ix.off[i] - lo, ix.off[i] - lo + ix.size[i]) }));
   }
-  if (!E.closed) { await E.dec.flush(); await E.chain; }
+  if (!E.closed && !E.err) {
+    let timer;
+    try {
+      await Promise.race([E.dec.flush(), new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('decoder flush timed out')), 10000);
+      })]);
+      await E.chain;
+    } finally { clearTimeout(timer); }
+  }
 }
 /** Frame n, full resolution and upright, as a bitmap. Resolves null if it cannot be had. Asking for a frame also
  *  says where you are, so the frames around it are decoded ahead. */
@@ -1412,11 +1426,11 @@ function speedList() {
   return [...new Set(l.map(x => +x.toFixed(4)))].sort((a, b) => a - b);
 }
 function renderSpeeds() {
+  applyRate(); wake();
   const s = cs();
   const rt = fps >= 90 ? +(1 / Math.round(fps / 30)).toFixed(4) : null;
   $('speeds').innerHTML = speedList().map(x =>
     `<button data-sp="${x}" class="${Math.abs(x - s.speed) < 1e-4 ? 'on' : ''}"${x === rt ? ` aria-label="Slow motion, ${speedLabel(x)}"` : ''}>${x === rt ? 'Slo-mo' : speedLabel(x)}</button>`).join('');
-  applyRate();
 }
 $('speeds').onclick = e => {
   const b = e.target.closest('[data-sp]'); if (!b) return;
@@ -1425,6 +1439,10 @@ $('speeds').onclick = e => {
 function applyRate() {
   const r = cs().speed;
   try { med.playbackRate = r; } catch { try { med.playbackRate = Math.max(r, 0.0625); } catch {} }
+  if (Math.abs(med.playbackRate - r) > 1e-4) {
+    cs().speed = med.playbackRate;
+    toast('Speed unavailable. Playing at ' + speedLabel(med.playbackRate));
+  }
   med.defaultPlaybackRate = med.playbackRate;
 }
 
@@ -1436,7 +1454,13 @@ function play() {
     if (cur && viewerSession === session && e.name !== 'AbortError') toast('Playback could not start. Tap Play to retry.');
   });
 }
-function pause() { med.pause(); }
+function pause() {
+  const t = pictureTime;
+  const usePicture = med === vid && !vid.paused && !vid.seeking && t != null && times() &&
+    Math.abs(vid.currentTime - t) <= 1 / fps + 0.035 * vid.playbackRate;
+  med.pause();
+  if (usePicture && frameAt(t) !== frameAt(vid.currentTime)) goFrame(frameAt(t));
+}
 const playPause = () => med.paused ? (atEnd() && (med.currentTime = cs().a ?? 0), play()) : pause();
 $('playBtn').onclick = $('mPlay').onclick = playPause;
 const atEnd = () => med.currentTime >= (cs().b ?? dur) - 0.5 / fps;
@@ -1518,7 +1542,7 @@ function tick(scheduled = false) {
   const now = performance.now();
   if (med === vid && pictureHandle != null && !vid.seeking &&
       now - lastCallback > Math.max(600, 3000 / (fps * vid.playbackRate)) && vid.readyState >= 2) {
-    // Some WebKit builds stop delivering callbacks under an occluding canvas.
+    // Fall back to indexed playback if presentation callbacks stop arriving.
     stopPictures();
   }
   wantExact(); wantClean();
@@ -1626,7 +1650,11 @@ function wantExact() {
   frameImg(E, n).then(img => {
     if (!gif && request !== req) return;
     if (request === req) req = '';
-    if (img?.width && eng === E && cur === E.c && (gif ? !med.paused || curN() === n : med.paused && curN() === n)) { showBitmap({ n, img }); vDirty = true; wake(); if (PERF) PERF.stepMs = performance.now() - t0; }
+    if (eng !== E || cur !== E.c || !img?.width) return;
+    if (med.paused ? curN() !== n : !gif) return;
+    showBitmap({ n, img });
+    vDirty = true; wake();
+    if (PERF) PERF.stepMs = performance.now() - t0;
   });
 }
 
@@ -1637,7 +1665,11 @@ function wantClean() {
   const E = eng;
   if (!E || E.c !== cur || $('viewer').hidden || !$('lb').hidden) return;
   const n = cleanOn(cur) && med.paused && shown && shown.n === curN() ? shown.n : -1;
-  if (n !== stopped.n) { stopped = { n, t: performance.now() }; if (n >= 0) setTimeout(wake, 260); if (E.clean && !E.clean.done && E.clean.n !== n) dropClean(E); }
+  if (n !== stopped.n) {
+    stopped = { n, t: performance.now() };
+    if (n >= 0) setTimeout(wake, 260);
+    if (E.clean && !E.clean.done && E.clean.n !== n) dropClean(E);
+  }
   if (n >= 0 && performance.now() - stopped.t >= 250) cleanOf(E, n);
 }
 
@@ -2276,7 +2308,7 @@ function drawLook() {
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W && performance.now() >= vFail.until ? glFor(vcv) : null;
   vcv.hidden = !G; // (then the video itself shows)
   if (G && G.gl.isContextLost()) return lookLost();
-  const position = times() ? frameAt(pictureTime ?? med.currentTime) : pictureTime ?? med.currentTime;
+  const position = pictureTime ?? (times() ? frameAt(med.currentTime) : med.currentTime);
   const key = [exact ? 'f' + exact.n + (clean ? 'c' : '') : 'v' + position, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
@@ -2291,9 +2323,8 @@ function lookLost() {
   vFail.until = performance.now() + 500 * vFail.n++;
   setTimeout(wake, 500 * (vFail.n - 1) + 20);
   const E = eng;
-  if (E && E.ix && !E.ix.gif) { E.room = Math.max(10, E.room >> 1); if (E.mem.has(E.focus)) memPut(E, E.focus, E.mem.get(E.focus)); }
+  if (E && E.ix && !E.ix.gif) { E.room = Math.min(E.room, Math.max(10, E.room >> 1)); if (E.mem.has(E.focus)) memPut(E, E.focus, E.mem.get(E.focus)); }
 }
-onMedia('seeked', () => { vDirty = true; });
 vid.addEventListener('loadeddata', () => { vDirty = true; wake(); });
 document.addEventListener('webglcontextlost', e => { if (e.target === vcv) wake(); }, true);
 

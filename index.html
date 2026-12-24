@@ -1586,13 +1586,12 @@ function cleanCurves(cv) {
   }
   return Object.keys(out).length ? out : null;
 }
-/** Exposure, shadows, brightness and contrast as one function on 0..1 (in that order). */
+/** Exposure, brightness and contrast as one function on 0..1 (in that order); the shadows come before it (see shadowGain). */
 function toneFn(a) {
-  const e = +a.exp || 0, s = (+a.sha || 0) / 100, b = (+a.bri || 0) / 100, c = (+a.con || 0) / 100;
-  const sa = s > 0 ? s * 2.37 : s, g = 2 ** -b;
+  const e = +a.exp || 0, b = (+a.bri || 0) / 100, c = (+a.con || 0) / 100;
+  const g = 2 ** -b;
   return x => {
     if (e) x = Math.min(1, x ** 2.2 * 2 ** e) ** (1 / 2.2);
-    if (s) x = x + sa * x * (1 - x) ** 3;
     if (b) x = Math.max(0, x) ** g;
     if (c) { const sc = x < 0.5 ? 2 * x * x : 1 - 2 * (1 - x) ** 2; x = x + c * (sc - x); }
     return clamp(x, 0, 1);
@@ -1631,7 +1630,14 @@ function lookName(s) {
   const own = s.cv && Object.keys(s.cv).some(ch => !c.some(p => ch in p[1])); // a channel no preset explains
   return [s.adj && (a ? a[0] : 'Adjusted'), ...c.map(p => p[0]), own && 'Curves'].filter(Boolean).join(' + ');
 }
-/** What a look (s.cv, s.adj) does to a picture hPx high: per-colour tone functions (or null) and unsharp masks [[sigma px, amount]]. */
+/* The shadow lift: a pixel's red, green and blue are multiplied by a gain that goes by how bright the whole pixel is, so
+   skin and clothing keep their colour (lifting each colour on its own turns dark skin grey). A colour far brighter than
+   its pixel goes by OWN of its own brightness instead, so strongly coloured clothing doesn't blow out. On greys it is
+   exactly the desktop app's Shadows curve. LUM: how much each colour counts in the brightness. */
+const LUM = [.4, .4, .2], OWN = .8;
+const shadowGain = ({ k, ev }) => y => 1 + k * (1 - Math.min(1, y * ev)) ** 3;
+/** What a look (s.cv, s.adj) does to a picture hPx high: the shadow lift (or null), then per-colour tone functions (or null),
+    then unsharp masks [[sigma px, amount]]. */
 let opsWas = { key: '', ops: null };
 function lookOps(s, hPx) {
   const key = JSON.stringify([s.cv, s.adj, Math.round(hPx)]);
@@ -1640,11 +1646,13 @@ function lookOps(s, hPx) {
   return opsWas.ops;
 }
 function lookOpsOf(s, hPx) {
-  const adj = s.adj, tone = adj && ['exp', 'bri', 'con', 'sha'].some(k => adj[k]);
+  const adj = s.adj, tone = adj && ['exp', 'bri', 'con'].some(k => adj[k]), sha = (adj && adj.sha || 0) / 100;
   const sp = [];
   if (adj && adj.def) sp.push([Math.max(0.3, DEF_SIGMA * hPx), adj.def / 100 * DEF_AMOUNT]);
   if (adj && adj.shp) sp.push([Math.max(0.3, SHP_SIGMA * hPx), adj.shp / 100 * SHP_AMOUNT]);
-  return { fns: s.cv || tone ? channelFns(s.cv, tone ? adj : null) : null, sp };
+  // (ev: the exposure's brightening, so the lift goes by the brightness after it)
+  const sh = sha ? { k: sha > 0 ? sha * 2.37 : sha, ev: 2 ** ((adj.exp || 0) / 2.2) } : null;
+  return { sh, fns: s.cv || tone || sh ? channelFns(s.cv, tone ? adj : null) : null, sp };
 }
 
 /* on screen: one SVG filter per picture, as in the desktop app */
@@ -1652,7 +1660,7 @@ const NS = 'http://www.w3.org/2000/svg', LF = { svg: null, made: new Map() };
 let lookOff = false; // Before
 function lookFilter(s, key, hPx) {
   if (!s || (!s.cv && !s.adj)) return '';
-  const { fns, sp } = lookOps(s, hPx);
+  const { sh, fns, sp } = lookOps(s, hPx);
   const tables = fns ? ['r', 'g', 'b'].map(ch => Array.from({ length: 96 }, (_, i) => +fns[ch](i / 95).toFixed(4)).join(' ')) : null;
   if (!tables && !sp.length) return '';
   if (!LF.svg) {
@@ -1661,7 +1669,7 @@ function lookFilter(s, key, hPx) {
     LF.svg.style.cssText = 'position:absolute;width:0;height:0;overflow:hidden';
     document.body.append(LF.svg);
   }
-  const id = 'look-' + key, sig = JSON.stringify([tables, sp.map(([g, a]) => [+g.toFixed(2), +a.toFixed(3)])]);
+  const id = 'look-' + key, sig = JSON.stringify([sh, tables, sp.map(([g, a]) => [+g.toFixed(2), +a.toFixed(3)])]);
   let f = LF.made.get(id);
   if (!f) { f = { el: document.createElementNS(NS, 'filter'), sig: '' }; f.el.id = id; LF.svg.append(f.el); LF.made.set(id, f); }
   if (f.sig !== sig) {
@@ -1671,6 +1679,16 @@ function lookFilter(s, key, hPx) {
     for (const [k, v] of [['color-interpolation-filters', 'sRGB'], ['x', '0'], ['y', '0'], ['width', '1'], ['height', '1'], ['filterUnits', 'objectBoundingBox']]) el.setAttribute(k, v);
     const add = (tag, attrs, to = el) => { const e = document.createElementNS(NS, tag); for (const k in attrs) e.setAttribute(k, attrs[k]); to.append(e); return e; };
     let last = 'SourceGraphic', n = 0;
+    if (sh) { // the picture times its gain (made from its brightness, and kept within 0..1 by dividing by the largest)
+      const g = shadowGain(sh), top = Math.max(1, g(0)), row = LUM.join(' ') + ' 0 0 ';
+      add('feColorMatrix', { in: last, type: 'matrix', values: row + row + row + '0 0 0 1 0', result: 'l' });
+      add('feColorMatrix', { in: last, type: 'matrix', values: `${OWN} 0 0 0 0 0 ${OWN} 0 0 0 0 0 ${OWN} 0 0 0 0 0 1 0`, result: 'o' });
+      add('feBlend', { in: 'l', in2: 'o', mode: 'lighten', result: 'y' });
+      const ct = add('feComponentTransfer', { in: 'y', result: 'g' }), tableValues = Array.from({ length: 64 }, (_, i) => +(g(i / 63) / top).toFixed(4)).join(' ');
+      for (const t of ['feFuncR', 'feFuncG', 'feFuncB']) add(t, { type: 'table', tableValues }, ct);
+      add('feComposite', { in: last, in2: 'g', operator: 'arithmetic', k1: top.toFixed(4), k2: 0, k3: 0, k4: 0, result: 's' });
+      last = 's';
+    }
     if (tables) {
       const ct = add('feComponentTransfer', { in: last, result: 't' });
       ['feFuncR', 'feFuncG', 'feFuncB'].forEach((t, i) => add(t, { type: 'table', tableValues: tables[i] }, ct));
@@ -1711,8 +1729,8 @@ function glFor(cv) {
     gl.bindAttribLocation(pr, 0, 'p'); gl.linkProgram(pr);
     return pr;
   };
-  // l: the three 256-entry tables in its r, g and b
-  G.lut = prog('uniform sampler2D l;vec2 at(float v){return vec2(v*255./256.+.5/256.,.5);}void main(){vec3 c=texture2D(s,u).rgb;gl_FragColor=vec4(texture2D(l,at(c.r)).r,texture2D(l,at(c.g)).g,texture2D(l,at(c.b)).b,1.);}');
+  // the shadow lift (shadowGain; h: its k and ev), then l: the three 256-entry tables in its r, g and b
+  G.lut = prog('uniform sampler2D l;uniform vec2 h;vec2 at(float v){return vec2(v*255./256.+.5/256.,.5);}void main(){vec3 c=texture2D(s,u).rgb;vec3 d=1.-min(vec3(1.),max(vec3(dot(c,vec3(' + LUM + '))),c*' + OWN + ')*h.y);c=min(c*(1.+h.x*d*d*d),1.);gl_FragColor=vec4(texture2D(l,at(c.r)).r,texture2D(l,at(c.g)).g,texture2D(l,at(c.b)).b,1.);}');
   // a Gaussian blur along d (one sigma, in texture units): 25 taps over ±3 sigma
   G.blur = prog('uniform vec2 d;void main(){vec3 a=vec3(0.);float w=0.;for(int i=-12;i<=12;i++){float k=float(i)/4.;float g=exp(-.5*k*k);a+=g*texture2D(s,u+d*k).rgb;w+=g;}gl_FragColor=vec4(a/w,1.);}');
   // unsharp mask: (1 + k) * picture - k * blurred
@@ -1769,7 +1787,7 @@ function glLook(G, src, w, h, ops) {
       gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, G.l);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, tb);
     }
-    const o = pick(c); pass(G.lut, [c, G.l], o, u => gl.uniform1i(u('l'), 1)); c = o.t;
+    const o = pick(c); pass(G.lut, [c, G.l], o, u => { gl.uniform1i(u('l'), 1); gl.uniform2f(u('h'), ops.sh ? ops.sh.k : 0, ops.sh ? ops.sh.ev : 1); }); c = o.t;
   }
   for (const [g, k] of ops.sp) {
     const b1 = pick(c), b2 = pick(c, b1.t);

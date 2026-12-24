@@ -1455,10 +1455,10 @@ const synced = () => lsGet('sync', true);
 function keepAt() { if (cur && med.paused && dur) { cs().at = curN(); saveSettings(); } }
 onMedia('ended', () => { if (cs().loop) { med.currentTime = cs().a ?? 0; play(); } });
 function loopCheck() {
-  if (!cur || med.paused) return;
+  if (!cur || med.paused || med.seeking) return;
   const s = cs(), a = s.a ?? 0, b = s.b ?? dur;
   if ((s.a != null || s.b != null) && med.currentTime >= b) {
-    if (s.loop) med.currentTime = a; else { pause(); med.currentTime = b; }
+    if (s.loop) med.currentTime = a; else { pause(); goFrame(frameAt(b)); }
   }
 }
 
@@ -1514,7 +1514,7 @@ function wake() {
   });
 }
 function tick(scheduled = false) {
-  if (!cur || document.hidden) return;
+  if (!cur || document.hidden || exp.busy) return;
   const now = performance.now();
   if (med === vid && pictureHandle != null && !vid.seeking &&
       now - lastCallback > Math.max(600, 3000 / (fps * vid.playbackRate)) && vid.readyState >= 2) {
@@ -1638,7 +1638,7 @@ function wantClean() {
   if (!E || E.c !== cur || $('viewer').hidden || !$('lb').hidden) return;
   const n = cleanOn(cur) && med.paused && shown && shown.n === curN() ? shown.n : -1;
   if (n !== stopped.n) { stopped = { n, t: performance.now() }; if (n >= 0) setTimeout(wake, 260); if (E.clean && !E.clean.done && E.clean.n !== n) dropClean(E); }
-  if (n >= 0 && performance.now() - stopped.t > 250) cleanOf(E, n);
+  if (n >= 0 && performance.now() - stopped.t >= 250) cleanOf(E, n);
 }
 
 /* hide the controls: only a slim strip with ◀ play ▶ and show stays */
@@ -1958,7 +1958,9 @@ async function galleryCapture(star) {
     if (star) {
       if (!starOf(c, n)) await addStar(c, n, E.ix.times[n], raw);
     } else {
-      const blob = await toBlob(withLook(raw, settings));
+      const output = withLook(raw, settings, true, true);
+      if (!output) return;
+      const blob = await toBlob(output);
       return saveFile(blob, `${c.name.replace(/\.[^.]+$/, '')} f${n}.jpg`);
     }
   }
@@ -2239,12 +2241,15 @@ function glDrop(cv) {
 }
 /** The picture on canvas src with look s (a clip's settings), on src itself (inPlace) or on a new canvas. */
 let offCv = null;
-function withLook(src, s, inPlace) {
+function withLook(src, s, inPlace, required = false) {
   const w = src.width, h = src.height, ops = s && (s.cv || s.adj) ? lookOps(s, h) : null;
   if (!hasOps(ops)) return src;
   let G = glFor(offCv ||= document.createElement('canvas'));
   if (G && !glLook(G, src, w, h, ops)) { glDrop(offCv); G = glFor(offCv = document.createElement('canvas')); if (G && !glLook(G, src, w, h, ops)) G = null; }
-  if (!G) { toast('The phone is out of graphics memory, so the look is missing here'); return src; }
+  if (!G) {
+    toast('Look unavailable. The phone is out of graphics memory.');
+    return required ? null : src;
+  }
   let out = src;
   if (!inPlace) { out = document.createElement('canvas'); out.width = w; out.height = h; }
   const x = out.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.drawImage(G.cv, 0, 0);
@@ -2271,7 +2276,7 @@ function drawLook() {
   const G = (exact || hasOps(ops)) && (exact || med.readyState >= 2) && W && performance.now() >= vFail.until ? glFor(vcv) : null;
   vcv.hidden = !G; // (then the video itself shows)
   if (G && G.gl.isContextLost()) return lookLost();
-  const position = pictureTime ?? (times() ? frameAt(med.currentTime) : med.currentTime);
+  const position = times() ? frameAt(pictureTime ?? med.currentTime) : pictureTime ?? med.currentTime;
   const key = [exact ? 'f' + exact.n + (clean ? 'c' : '') : 'v' + position, w, h].join();
   if (!G || (!vDirty && key === vKey)) return;
   vDirty = false; vKey = key;
@@ -2281,6 +2286,7 @@ function drawLook() {
 // a new canvas for the player, fewer frames in memory, and another try (at once, then after ever longer waits)
 function lookLost() {
   const cv = vcv.cloneNode(); cv.hidden = true;
+  if (!vFail.n) toast('Graphics interrupted. Restoring the picture…');
   glDrop(vcv); vcv.replaceWith(cv); vcv = cv; vDirty = true;
   vFail.until = performance.now() + 500 * vFail.n++;
   setTimeout(wake, 500 * (vFail.n - 1) + 20);
@@ -2438,7 +2444,9 @@ $('expGo').onclick = async () => {
     if (clean) { $('expGo').disabled = true; $('expGo').textContent = 'Cleaning…'; }
     const still = await exactStill(n, clean);
     if (clean) renderSave();
-    if (still) saveFile(await toBlob(withLook(still, look, true)), `${name} f${n}.jpg`); return;
+    const output = still && withLook(still, look, true, true);
+    if (output) saveFile(await toBlob(output), `${name} f${n}.jpg`);
+    return;
   }
   if (exp.blob) { saveFile(exp.blob, exp.name); return; }
   if (recMime() === null || !HTMLCanvasElement.prototype.captureStream) { toast('This browser cannot make videos'); return; }
@@ -2449,11 +2457,16 @@ async function makeVideo(look) {
   const speed = exp.speed, turn = s.turn;
   const outFps = Math.min(60, Math.max(24, Math.round(fps * speed)));
   exp.busy = true; $('expGo').disabled = true; $('expRun').hidden = false; $('expMsg').textContent = 'Getting ready…'; $('expBar').style.width = '0';
-  let v = null, stop = false;
-  expAbort = () => { stop = true; };
+  let v = null, stream, rec, finish, stop = false, failed = false;
+  expAbort = () => { stop = true; finish?.(); };
+  const interrupt = () => { if (document.hidden) { failed = true; expAbort(); } };
+  document.addEventListener('visibilitychange', interrupt);
+  $('expLook').disabled = true;
+  if (eng?.clean && !eng.clean.done) dropClean(eng);
   engHold(true); // the background decoding waits, so recording gets the phone to itself
   try {
     v = await helperVideo(cur.url);
+    if (stop) return;
     const k = exp.size / Math.min(v.videoWidth, v.videoHeight);
     const w = Math.round(v.videoWidth * k / 2) * 2, h = Math.round(v.videoHeight * k / 2) * 2;
     const side = turn % 180 !== 0;
@@ -2461,32 +2474,46 @@ async function makeVideo(look) {
     const x = cv.getContext('2d');
     const draw = () => {
       x.setTransform(1, 0, 0, 1, cv.width / 2, cv.height / 2); x.rotate(turn * Math.PI / 180); x.drawImage(v, -w / 2, -h / 2, w, h);
-      if (look) withLook(cv, look, true);
+      if (look && !withLook(cv, look, true, true)) throw new Error('Look unavailable');
     };
-    await seekTo(v, a); draw();
+    await seekTo(v, a); if (stop) return; draw();
     const mime = recMime();
-    const stream = cv.captureStream(outFps);
+    stream = cv.captureStream(outFps);
     const bps = Math.round(cv.width * cv.height * outFps * 0.25); // generous bitrate
-    const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bps } : { videoBitsPerSecond: bps });
+    rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: bps } : { videoBitsPerSecond: bps });
     const chunks = []; rec.ondataavailable = e => e.data.size && chunks.push(e.data);
     const finished = new Promise(r => rec.onstop = r);
+    rec.onerror = v.onerror = () => { failed = true; expAbort(); };
     rec.start(1000);
     try { v.playbackRate = speed; } catch { v.playbackRate = Math.max(speed, 0.0625); }
     $('expMsg').textContent = 'Recording… keep the app open';
     await v.play();
     await new Promise(res => {
-      const onF = () => {
-        if (stop || v.currentTime >= b - 0.25 / fps || v.ended) { v.pause(); draw(); return res(); }
-        draw();
-        $('expBar').style.width = Math.min(100, (v.currentTime - a) / (b - a) * 100) + '%';
-        v.requestVideoFrameCallback ? v.requestVideoFrameCallback(onF) : requestAnimationFrame(onF);
+      let done = false, handle;
+      finish = () => {
+        if (done) return;
+        done = true;
+        if (v.requestVideoFrameCallback) v.cancelVideoFrameCallback?.(handle);
+        else cancelAnimationFrame(handle);
+        v.pause(); res();
       };
-      v.requestVideoFrameCallback ? v.requestVideoFrameCallback(onF) : requestAnimationFrame(onF);
-      v.addEventListener('ended', onF, { once: true }); // no frame callback comes after the last frame
+      const next = () => {
+        handle = v.requestVideoFrameCallback ? v.requestVideoFrameCallback(onF) : requestAnimationFrame(onF);
+      };
+      const onF = () => {
+        if (done) return;
+        if (stop || v.currentTime >= b || v.ended) return finish();
+        try { draw(); } catch { failed = true; return finish(); }
+        $('expBar').style.width = Math.min(100, (v.currentTime - a) / (b - a) * 100) + '%';
+        next();
+      };
+      v.addEventListener('ended', finish, { once: true });
+      if (stop || v.ended) finish(); else next();
     });
-    await new Promise(r => setTimeout(r, 300));
-    rec.stop(); await finished;
-    if (stop) return;
+    if (rec.state !== 'inactive') rec.stop();
+    await finished;
+    if (stop || failed) return;
+    if (!chunks.length) throw new Error('empty recording');
     const type = (rec.mimeType || mime || 'video/mp4').split(';')[0];
     exp.blob = new Blob(chunks, { type });
     exp.name = `${baseName()} ${speedLabel(speed).replace('/', 'of')}.${type.includes('webm') ? 'webm' : 'mp4'}`;
@@ -2495,8 +2522,14 @@ async function makeVideo(look) {
   } catch {
     $('expMsg').textContent = 'Could not make the video here.';
   } finally {
+    document.removeEventListener('visibilitychange', interrupt);
+    if (rec && rec.state !== 'inactive') rec.stop();
+    stream?.getTracks().forEach(track => track.stop());
     dropVideo(v); expAbort = null; exp.busy = false; engHold(false);
-    if (!stop) renderSave();
+    $('expLook').disabled = false;
+    if (failed) $('expMsg').textContent = 'Recording interrupted. Keep the app open and try again.';
+    if (!$('saveSheet').hidden) renderSave();
+    wake();
   }
 }
 
@@ -2547,7 +2580,7 @@ function perfReadout() {
     // a new version took over: reload once so the screen shows it
     let reloaded = false;
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !importing && (!cur || med.paused)) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !importing && !exp.busy && (!cur || med.paused)) { reloaded = true; location.reload(); } });
   }
   try { navigator.storage?.persist?.(); } catch {}
 })();

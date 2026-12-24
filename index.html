@@ -617,6 +617,9 @@ $('clipGrid').onclick = async e => {
     const c = clips[+d.dataset.del];
     if (d.dataset.armed !== '1') { d.dataset.armed = '1'; d.textContent = 'Remove?'; d.style.minWidth = '84px'; setTimeout(() => { if (d.isConnected) { d.dataset.armed = ''; d.textContent = '×'; d.style.minWidth = ''; } }, 2500); return; }
     clips.splice(clips.indexOf(c), 1);
+    if (c.url) URL.revokeObjectURL(c.url);
+    if (c.thumb) URL.revokeObjectURL(c.thumb);
+    if (gal.clip === c) showPick();
     if (eng && eng.c === c) engClose();
     await del('clips', c.id).catch(() => {});
     await cacheDrop(c.id);
@@ -748,6 +751,8 @@ async function readIndex(file) {
     const order = [...Array(n).keys()].filter(i => pts[i] >= start).sort((a, b) => pts[a] - pts[b]);
     const times = Float64Array.from(order, i => (pts[i] - start) / scale);
     const gaps = [...times.slice(1)].map((t, i) => t - times[i]).sort((a, b) => a - b);
+    if (!order.length || !(scale > 0) || gaps[0] <= 0 || times[times.length - 1] > Number.MAX_SAFE_INTEGER / 1e6)
+      throw new Error('ambiguous video timestamps');
     const fps = gaps.length ? 1 / gaps[gaps.length >> 1] : 30;
     return { codec: (cfg[0] === 'avcC' ? avcCodec : hevcCodec)(kind, desc), desc, w: dv.getUint16(e0 + 32), h: dv.getUint16(e0 + 34), rot, scale, pts, size, key, off, order, times, fps, count: order.length };
   }
@@ -885,6 +890,7 @@ function engineFor(c) {
     const ix = c.ix ||= await (c.gif ? gifIndex : readIndex)(c.file);
     const sup = ix.gif || window.VideoDecoder && await VideoDecoder.isConfigSupported({ codec: ix.codec, description: ix.desc }).catch(() => null);
     if (!sup || !(ix.gif || sup.supported)) throw new Error('this phone cannot decode ' + ix.codec + ' frame by frame');
+    if (E.closed) return;
     E.ix = ix;
     // GOPs: from each key frame to the next, in decode order
     const K = []; ix.key.forEach((k, i) => k && K.push(i));
@@ -894,6 +900,7 @@ function engineFor(c) {
     E.gops = K.map((a, g) => ({ a, b: K[g + 1] ?? ix.pts.length, frames: [] }));
     E.gopOf = Uint32Array.from(ix.order, s => gopOfSample[s]);
     ix.order.forEach((s, n) => { E.gops[E.gopOf[n]].frames.push(n); E.byTs.set(Math.round(ix.pts[s] * 1e6 / ix.scale), n); });
+    if (E.byTs.size !== ix.count) { E.ix = null; throw new Error('duplicate frame timestamps'); }
     const side = ix.rot % 180 !== 0;
     E.fw = side ? ix.h : ix.w; E.fh = side ? ix.w : ix.h; // a frame, upright
     E.room = Math.max(4, Math.min(600, Math.floor(MEM_BUDGET / (E.fw * E.fh * 4))));
@@ -917,7 +924,25 @@ function giveUp(E) {
   E.waits.clear(); E.tiles.clear();
 }
 // a bitmap no longer kept: freed a little later, as the screen or a save may still be drawing it
-function retire(bm) { setTimeout(() => { if (!(shown && shown.img === bm)) bm.close?.(); }, 3000); }
+// A bitmap can outlive its cache entry while displayed or being aligned.
+const leases = new Map(), retired = new WeakSet();
+function retain(bm) {
+  if (bm) leases.set(bm, (leases.get(bm) || 0) + 1);
+  return bm;
+}
+function release(bm) {
+  if (!bm) return;
+  const left = leases.get(bm) - 1;
+  if (left) leases.set(bm, left);
+  else { leases.delete(bm); if (retired.has(bm)) bm.close(); }
+}
+function retire(bm) {
+  if (leases.has(bm)) retired.add(bm);
+  else bm.close();
+}
+function showBitmap(next) {
+  retain(next?.img); release(shown?.img); shown = next;
+}
 // draw video frame f, turned upright as the video element shows it, filling a w × h canvas
 function drawUpright(f, rot, w, h, cv = canvasOf(w, h)) {
   const x = cv.getContext('2d'), side = rot % 180 !== 0;
@@ -939,7 +964,7 @@ function inWindow(E, n) {
 function out(E, f, n = E.byTs.get(f.timestamp)) {
   if (n == null || E.closed) { f.close?.(); return; }
   if (PERF) PERF.outs++;
-  if (E.tileWant && E.tileWant(n)) makeTile(E, f, n);
+  if (!$('galleryView').hidden && E.tileWant && E.tileWant(n)) makeTile(E, f, n);
   const wait = E.waits.get(n), store = E.ix.gif && !E.have[n] && db && !E.noStore;
   const keep = (wait || inWindow(E, n)) && !E.mem.has(n);
   if (wait && !keep) { E.waits.delete(n); wait.forEach(r => r(E.mem.get(n))); }
@@ -1011,15 +1036,23 @@ function ahead(E) {
 }
 // decode jobs first (frames you're waiting for, then gallery tiles), then decoding ahead
 async function run(E) {
-  if (E.busy || !E.ix) return;
+  if (E.busy || !E.ix || E.closed) return;
   E.busy = true;
   try {
     while (!E.closed && !E.err) {
       let g = E.jobs.shift();
       if (g == null) g = E.ix.gif ? await gifNext(E) : ahead(E);
       if (g == null) break;
+      const waiting = new Map(E.waits);
       const asked = new Set(E.tiles.keys()); // (a tile asked for once this GOP is under way may come only from the next pass)
       await decodeGop(E, g);
+      for (const n of E.gops[g].frames) {
+        const consumers = E.waits.get(n);
+        if (consumers && waiting.get(n) === consumers) {
+          E.waits.delete(n); consumers.forEach(resolve => resolve(null));
+        }
+      }
+      if (!E.gops[g].frames.some(n => E.waits.has(n) || E.tiles.has(n))) E.jobs = E.jobs.filter(x => x !== g);
       // tiles asked for in this GOP that did not come out: let the gallery move on
       for (const n of E.gops[g].frames) { const w = E.tiles.get(n); if (w && asked.has(n) && !gal.making.has(n)) { E.tiles.delete(n); w.forEach(r => r(null)); } }
     }
@@ -1039,7 +1072,18 @@ async function decodeGop(E, g) {
   for (let i = a; i < b; i++) { lo = Math.min(lo, ix.off[i]); hi = Math.max(hi, ix.off[i] + ix.size[i]); }
   const buf = await rd(E.c.file, lo, hi);
   for (let i = a; i < b && !E.closed; i++) {
-    if (E.pend > 3) await E.chain; // don't run far ahead of turning frames into bitmaps (each waits on a full-size canvas)
+    if (E.pend >= 2) await E.chain;
+    if (E.closed || E.err) return;
+    // Give the decoder a chance to drain before queuing another burst.
+    if (E.dec.decodeQueueSize >= 8) {
+      await new Promise(resolve => {
+        const done = () => { clearTimeout(timer); E.dec.removeEventListener('dequeue', done); resolve(); };
+        const timer = setTimeout(done, 32);
+        E.dec.addEventListener('dequeue', done);
+      });
+    }
+    if (E.closed || E.err) return;
+    if ((E.hold || document.hidden || !med.paused) && !E.waits.size && !E.tiles.size) break;
     E.dec.decode(new EncodedVideoChunk({ type: i === a ? 'key' : 'delta', timestamp: Math.round(ix.pts[i] * 1e6 / ix.scale), data: buf.subarray(ix.off[i] - lo, ix.off[i] - lo + ix.size[i]) }));
   }
   if (!E.closed) { await E.dec.flush(); await E.chain; }
@@ -1059,13 +1103,13 @@ async function getFrame(E, n) {
   if (!E.ix || E.closed || n < 0 || n >= E.ix.count) return null;
   if (E.mem.has(n)) { const bm = E.mem.get(n); run(E); return bm; }
   if (E.have && E.have[n]) {
-    try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob); memPut(E, n, bm); run(E); return bm; } } catch {}
+    try { const r = await tx('fcache', 'readonly', s => s.get(E.c.id + '#' + n)); if (r) { const bm = await createImageBitmap(r.blob); if (E.closed) { bm.close(); return null; } memPut(E, n, bm); run(E); return bm; } } catch {}
   }
-  if (E.err) return null;
+  if (E.err || E.closed) return null;
   return new Promise(res => {
     (E.waits.get(n) || E.waits.set(n, []).get(n)).push(res);
     const g = E.gopOf[n];
-    if (!E.jobs.includes(g)) E.jobs.unshift(g);
+    E.jobs = [g, ...E.jobs.filter(x => x !== g)];
     if (E.have && gopLeft(E, g)) E.cursor = g; // a GIF, jumped ahead: the background pass carries on from here
     run(E);
   });
@@ -1149,7 +1193,11 @@ function cleanGL() {
 }
 /** Frame n of E cleaned, as a full-resolution bitmap. live() turning false stops it (it then returns null). */
 async function cleanFrame(E, n, live) {
-  const imgs = await Promise.all(CLEAN_K.map(k => getFrame(E, n + k)));
+  const imgs = await Promise.all(CLEAN_K.map(k => getFrame(E, n + k).then(retain)));
+  try { return await alignFrames(E, imgs, live); }
+  finally { imgs.forEach(release); }
+}
+async function alignFrames(E, imgs, live) {
   if (!live() || !imgs[0]) return null;
   const G = cleanGL(), { gl, cv, P, fb } = G, W = E.fw, H = E.fh, made = [];
   const has = imgs.map(im => im && im.width ? 1 : 0), sum = p => CLEAN_K.reduce((a, k, i) => a + has[i] * k ** p, 0);
@@ -1285,7 +1333,7 @@ function openClip(c, startFrame) {
   if (PERF) PERF.pictures = PERF.uploads = PERF.gaps = 0;
   pendingFrame = null; vDirty = true; vcv.hidden = true;
   stopped = { n: -1, t: 0 };
-  cur = c; dur = c.dur || 0; shown = null; req = '';
+  cur = c; dur = c.dur || 0; showBitmap(null); req = '';
   const E = engineFor(c);
   fps = c.fps || 30;
   $('vName').textContent = c.name;
@@ -1298,16 +1346,18 @@ function openClip(c, startFrame) {
   refreshLook();
   $('loopBtn').classList.toggle('on', s.loop);
   const ready = async () => {
+    if (session !== viewerSession || cur !== c) return;
     dur = med.duration; layout();
+    if (startFrame == null && synced() && s.at != null) startFrame = s.at;
+    if (startFrame == null) { med.currentTime = s.a ?? 0; play(); }
     await E.ready;
     if (cur !== c || session !== viewerSession) return;
     if (E.ix && c.fps !== E.ix.fps) { c.fps = E.ix.fps; persistMeta(c); }
     fps = c.fps || 30;
     renderSpeeds(); renderMarks(); updMeta();
     $('tDur').textContent = fmt(dur);
-    if (startFrame == null && synced() && s.at != null) startFrame = s.at;
     if (startFrame != null) goFrame(startFrame);
-    else { med.currentTime = s.a ?? 0; play(); }
+    wake();
   };
   if (c.gif) {
     med = gifClock; vid.onerror = vid.onloadedmetadata = null; vid.removeAttribute('src'); vid.load();
@@ -1319,14 +1369,15 @@ function openClip(c, startFrame) {
     vid.src = c.url || (c.url = URL.createObjectURL(c.file));
   }
 }
-$('backBtn').onclick = () => { closeLook(); med.pause(); vid.removeAttribute('src'); vid.load(); cur = null; stopPictures(); shown = null; engClose(); show('clipsView'); };
+$('backBtn').onclick = () => { closeLook(); med.pause(); vid.removeAttribute('src'); vid.load(); cur = null; stopPictures(); showBitmap(null); engClose(); show('clipsView'); };
 
 function updMeta() {
   if (!cur) return;
   const E = eng && eng.c === cur && eng.ix ? eng : null;
   const prog = E && E.have && E.done < E.ix.count ? `frames ${Math.floor(E.done / E.ix.count * 100)}%` : '';
   const C = E && cleanOn(cur) && med.paused && E.clean;
-  const t = [cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', cur.fps ? Math.round(cur.fps) + ' fps' : '', prog, C && (C.img ? 'clean' : C.done ? '' : 'cleaning…')].filter(Boolean).join(' · ');
+  const loading = E && !E.err && med.paused && req.n === curN() && shown?.n !== req.n;
+  const t = [loading ? 'loading frame…' : '', cur.w && cur.h ? Math.min(cur.w, cur.h) + 'p' : '', cur.fps ? Math.round(cur.fps) + ' fps' : '', prog, C && (C.img ? 'clean' : C.done ? '' : 'cleaning…')].filter(Boolean).join(' · ');
   if ($('vMeta').textContent !== t) $('vMeta').textContent = t;
 }
 
@@ -1390,7 +1441,14 @@ const playPause = () => med.paused ? (atEnd() && (med.currentTime = cs().a ?? 0)
 $('playBtn').onclick = $('mPlay').onclick = playPause;
 const atEnd = () => med.currentTime >= (cs().b ?? dur) - 0.5 / fps;
 const PLAY = '<path d="M7 4l13 8-13 8z"/>', PAUSE = '<path d="M6 4h4v16H6zM14 4h4v16h-4z"/>';
-onMedia('play', () => { startPictures(); $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
+onMedia('play', () => {
+  pendingFrame = null;
+  if (eng && med === vid && !med.paused) {
+    req = ''; showBitmap(null); dropClean(eng);
+    eng.anchor = -1; eng.tried.clear();
+    eng.jobs.length = 0; giveUp(eng);
+  }
+  startPictures(); $('playIco').innerHTML = $('mPlayIco').innerHTML = PAUSE; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Pause'; applyRate(); });
 onMedia('pause', () => { stopPictures(); $('playIco').innerHTML = $('mPlayIco').innerHTML = PLAY; $('playBtn').ariaLabel = $('mPlay').ariaLabel = 'Play'; tick(); keepAt(); });
 // the frame the player is on, so the gallery and the player stay on the same frame (Synced)
 const synced = () => lsGet('sync', true);
@@ -1508,7 +1566,15 @@ function scrubTo(x) {
   goFrame(frameAt(Math.max(0, Math.min(1, (x - r.left) / r.width)) * dur));
 }
 bar.onpointerdown = e => { scrubbing = true; wasPlaying = !med.paused; pause(); bar.setPointerCapture(e.pointerId); scrubTo(e.clientX); };
-bar.onpointermove = e => { if (scrubbing) scrubTo(e.clientX); };
+let scrubJob = 0, scrubX = 0;
+bar.onpointermove = e => {
+  if (!scrubbing) return;
+  scrubX = e.clientX;
+  if (!scrubJob) scrubJob = requestAnimationFrame(() => {
+    scrubJob = 0;
+    if (scrubbing && cur) scrubTo(scrubX);
+  });
+};
 bar.onpointerup = bar.onpointercancel = e => { if (!scrubbing) return; scrubbing = false; scrubTo(e.clientX); if (wasPlaying) play(); };
 
 /* frames: numbered as the file lists them (exact frames); the video is moved to the middle of the frame so
@@ -1521,7 +1587,7 @@ function frameAtIn(ts, t) {
 }
 const frameAt = t => { const ts = times(); return ts ? frameAtIn(ts, t) : Math.max(0, Math.floor(t * fps + 1e-3)); };
 const lastFrame = () => { const ts = times(); return ts ? ts.length - 1 : Math.max(0, Math.ceil(dur * fps) - 1); };
-const midOf = (ts, n) => n + 1 < ts.length ? (ts[n] + ts[n + 1]) / 2 : ts[n] + 0.5 / fps;
+const midOf = (ts, n) => n + 1 < ts.length ? (ts[n] + ts[n + 1]) / 2 : (ts[n] + (dur > ts[n] ? dur : ts[n] + 1 / fps)) / 2;
 let pendingFrame = null;
 const curN = () => pendingFrame ?? frameAt(med.currentTime);
 function goFrame(n) {
@@ -1534,7 +1600,9 @@ function step(k) {
   pause();
   goFrame(curN() + k);
 }
-onMedia('seeked', () => { if (!med.seeking) { pendingFrame = null; keepAt(); } });
+onMedia('seeked', () => { if (!med.seeking && (!med.paused || pendingFrame == null || frameAt(med.currentTime) === pendingFrame)) {
+  pendingFrame = null; keepAt(); wake();
+} });
 // tap = one frame, hold = glide
 function holdRepeat(btn, fn, ms = 70) {
   let h = null, iv = null;
@@ -1551,12 +1619,14 @@ function wantExact() {
   const gif = med === gifClock; // a GIF is always shown from its frames, playing too
   if (!(med.paused || gif) || !eng || eng.c !== cur || !eng.ix) return;
   const n = curN();
-  if (n === req || (shown && shown.n === n)) return;
-  req = n;
+  if (n === req.n || shown?.n === n) return;
+  const request = req = { n };
   const E = eng;
   const t0 = performance.now();
   frameImg(E, n).then(img => {
-    if (img && eng === E && cur === E.c && (curN() === n || gif && !med.paused)) { shown = { n, img }; vDirty = true; wake(); if (PERF) PERF.stepMs = performance.now() - t0; }
+    if (!gif && request !== req) return;
+    if (request === req) req = '';
+    if (img?.width && eng === E && cur === E.c && (gif ? !med.paused || curN() === n : med.paused && curN() === n)) { showBitmap({ n, img }); vDirty = true; wake(); if (PERF) PERF.stepMs = performance.now() - t0; }
   });
 }
 
@@ -1618,9 +1688,19 @@ const baseName = () => cur.name.replace(/\.[^.]+$/, '');
 const settled = () => new Promise(r => med.seeking ? med.addEventListener('seeked', () => r(), { once: true }) : r());
 /** The player's frame n, full size and exact (the video's picture if the clip can't be decoded), turned as set; cleaned if asked. */
 async function exactStill(n, clean) {
-  const raw = eng && eng.c === cur ? await frameImg(eng, n) : null, img = raw && clean && await cleanOf(eng, n) || raw;
-  if (!img) await settled();
-  return grab(img || vid, cs().turn);
+  const E = eng, session = viewerSession, turn = cs().turn;
+  const raw = await frameImg(E, n);
+  if (session !== viewerSession || eng !== E || !cur) return null;
+  if (!raw && !E.ix) {
+    await settled();
+    if (session === viewerSession && cur && curN() === n && !clean) {
+      toast('Approximate capture from video');
+      return grab(vid, turn);
+    }
+  }
+  const img = raw && clean ? await cleanOf(E, n) : raw;
+  if (!img?.width) { toast('Frame unavailable. Please retry.'); return null; }
+  return grab(img, turn);
 }
 
 /* ---------- stars: a starred frame is kept as a full-size JPEG in the gallery ---------- */
@@ -1637,7 +1717,12 @@ $('starBtn').onclick = async () => {
   pause();
   const fr = curN(), have = starOf(cur, fr);
   if (have) { await removeFrame(have); toast('Star removed', 1400); }
-  else { await addStar(cur, fr, med.currentTime, await exactStill(fr)); toast('★ Frame ' + fr, 1400); }
+  else {
+    const clip = cur, t = times()?.[fr] ?? med.currentTime;
+    const still = await exactStill(fr);
+    if (!still || starOf(clip, fr)) return;
+    await addStar(clip, fr, t, still); toast('★ Frame ' + fr, 1400);
+  }
   renderMarks(); tick();
 };
 async function removeFrame(f) {
@@ -1646,7 +1731,7 @@ async function removeFrame(f) {
   await del('frames', f.id).catch(() => {});
 }
 
-$('framesBtn').onclick = () => { pause(); keepAt(); closeLook(); const c = cur; vid.removeAttribute('src'); vid.load(); cur = null; stopPictures(); shown = null; openGallery(c); };
+$('framesBtn').onclick = () => { pause(); keepAt(); closeLook(); const c = cur; vid.removeAttribute('src'); vid.load(); cur = null; stopPictures(); showBitmap(null); openGallery(c); };
 
 /* ---------- frame gallery: every frame of a clip (or its A–B range) as tiles ---------- */
 const gal = { clip: null, step: 1, range: true, stars: false, list: [], thumbs: new Map(), want: new Set(), making: new Set(), busy: false };
@@ -1654,7 +1739,7 @@ const galSet = c => settings[c.id] || {};
 function openGallery(c) { show('galleryView', true); setGalClip(c); }
 function renderGallery() {
   $('galEmpty').hidden = clips.length > 0;
-  if (gal.clip && clips.includes(gal.clip)) renderFrames(synced() ? galSet(gal.clip).at ?? null : null); else showPick();
+  if (gal.clip && clips.includes(gal.clip)) setGalClip(gal.clip); else showPick();
 }
 function showPick() {
   clearThumbs(); gal.clip = null;
@@ -1764,12 +1849,12 @@ function setThumb(n, u) {
 }
 // tiles for the visible frames, in frame order; decoding one GOP makes the tiles of every visible frame in it
 async function pumpThumbs() {
-  if (gal.busy || !gal.clip) return;
+  if (gal.busy || !gal.clip || $('galleryView').hidden) return;
   gal.busy = true;
   const c = gal.clip, E = engineFor(c);
   E.tileWant = n => gal.clip === c && gal.want.has(n) && !gal.thumbs.has(n) && !gal.making.has(n);
   try {
-    while (gal.clip === c) {
+    while (gal.clip === c && !$('galleryView').hidden) {
       const n = [...gal.want].filter(n => !gal.thumbs.has(n) && !gal.making.has(n)).sort((x, y) => x - y)[0];
       if (n == null) break;
       const tile = await tileImg(E, n);
@@ -1830,7 +1915,7 @@ $('lbStar').onclick = async () => {
 $('lbOpen').onclick = () => { const c = gal.clip, n = gal.list[lb.i]; closeLb(); openClip(c, n); };
 async function persistMeta(c) {
   if (!db) return;
-  try { const all = await getAll('clips'); const r = all.find(x => x.id === c.id); if (r) { r.fps = c.fps; await put('clips', r); } } catch {}
+  try { const r = await tx('clips', 'readonly', store => store.get(c.id)); if (r) { r.fps = c.fps; await put('clips', r); } } catch {}
 }
 
 /* ---------- the look: the desktop app's Adjust and Curves presets, with its maths (web/lookmath.js, web/curves.js) ---------- */
@@ -2289,16 +2374,17 @@ $('saveSheet').addEventListener('click', e => {
   if (d.k) exp.kind = d.k; else if (d.er) exp.range = d.er; else if (d.es) exp.speed = +d.es; else if (d.ez) exp.size = +d.ez; else return;
   exp.blob = null; $('expRun').hidden = true; renderSave();
 });
+$('expLook').onchange = () => { exp.blob = null; $('expRun').hidden = true; renderSave(); };
 let expAbort = null;
 $('expClose').onclick = () => { expAbort?.(); $('saveSheet').hidden = true; };
 $('expGo').onclick = async () => {
   const s = cs(), look = $('expLook').checked ? s : null;
   if (exp.kind === 'still') {
-    const n = curN(), clean = cleanOn(cur);
+    const n = curN(), clean = cleanOn(cur), name = baseName();
     if (clean) { $('expGo').disabled = true; $('expGo').textContent = 'Cleaning…'; }
     const still = await exactStill(n, clean);
     if (clean) renderSave();
-    saveFile(await toBlob(withLook(still, look, true)), `${baseName()} f${n}.jpg`); return;
+    if (still) saveFile(await toBlob(withLook(still, look, true)), `${name} f${n}.jpg`); return;
   }
   if (exp.blob) { saveFile(exp.blob, exp.name); return; }
   if (recMime() === null || !HTMLCanvasElement.prototype.captureStream) { toast('This browser cannot make videos'); return; }

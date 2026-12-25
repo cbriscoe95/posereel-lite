@@ -249,6 +249,10 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
 #diskMsg{color:var(--acc);margin-top:10px}
 #ask p{margin:10px 0 18px}
 #ask form{display:flex;justify-content:flex-end;gap:10px}
+#pickHelp{margin:-4px 0 10px;color:var(--mut);font-size:14px}
+#pickHelp summary{padding:12px 0;cursor:pointer;color:var(--ink)}
+#pickHelp p{margin:0 0 10px}
+#clipsView.dropping::after{content:'Drop video or GIF here';position:fixed;inset:12px;z-index:10;display:grid;place-items:center;text-align:center;border:2px dashed var(--acc);border-radius:18px;background:#101509ed;color:var(--acc);font-size:20px;font-weight:650;pointer-events:none}
 </style>
 </head>
 <body>
@@ -262,6 +266,12 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
   </div>
   <div class="scroll">
     <label class="switch" style="margin-bottom:12px"><span>Skip saving the video<small>Open one video until reload. Settings, stars and cleaned frames can still be saved.</small></span><input id="skipSave" type="checkbox"></label>
+    <details id="pickHelp">
+      <summary>More ways to add clips</summary>
+      <p>Drag a video or GIF onto this screen. On iPhone, hold and drag the clip in Photos, then use another finger to switch back here and release.</p>
+      <p>If Photos stalls, use Add → Choose File for a clip in Files. Saving a copy from Hidden to Files puts that copy outside the Hidden album.</p>
+      <button id="pickMany" hidden>Add multiple clips</button>
+    </details>
     <div id="imp" class="imp" role="status" hidden>
       <div class="improw"><span id="impMsg"></span><button id="impX" class="ghost" aria-label="Hide">×</button></div>
       <div class="prog busy"><i id="impBar"></i></div>
@@ -431,7 +441,7 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24k';
+const APP_VERSION = '2026-12-24l-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -579,39 +589,95 @@ function impShow(msg, frac, sub) {
   $('impSub').textContent = sub || '';
 }
 function impHide() { $('imp').hidden = true; clearTimeout(waitTimer); renderClips(); }
-$('impX').onclick = () => { if (!importing) { picking = null; impHide(); } else $('imp').hidden = true; };
-// Show the handoff before opening the system sheet. Focus can return before
-// change, after it, or never. Only the picker itself tells us when files arrive.
-let picking = null;
-$('addBtn').onclick = $('addBtn2').onclick = () => {
-  if (importing) return;
-  const input = $('skipSave').checked ? $('singleVideo') : $('picker');
-  picking = input;
-  clearTimeout(waitTimer);
-  $('imp').parentNode.scrollTop = 0;
-  impShow('Waiting for your selection…', null, 'For large videos, you can choose a file from Files.');
-  waitTimer = setTimeout(() => {
-    if (picking === input) impShow('Waiting for the file…', null,
-      'PoseReel hasn’t received it yet. Try one downloaded video or choose a local copy from Files.');
-  }, 15000);
-  input.click();
-};
-for (const input of [$('picker'), $('singleVideo')]) {
-  input.oncancel = () => { if (picking === input) { picking = null; impHide(); } };
-  input.onchange = importClips;
+// WebKit configures a different Photos selection limit for single inputs.
+// Keep bulk selection available, independent of whether the clip will be saved.
+const appleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+let picking = null, pollTimer;
+function endPick() {
+  clearInterval(pollTimer); clearTimeout(waitTimer);
+  if (picking) {
+    // Ignore any late events from a dismissed or superseded system picker.
+    picking.oninput = picking.onchange = picking.oncancel = null;
+    picking = null;
+  }
 }
+$('impX').onclick = () => { if (!importing) { endPick(); impHide(); } else $('imp').hidden = true; };
+function bindPicker(input, temporary) {
+  const receive = () => {
+    if (!input.files?.length || importing || storage.open || (picking && picking !== input)) return;
+    const files = Array.from(input.files);
+    endPick();
+    importClips(files, temporary).finally(() => { input.value = ''; });
+  };
+  input.oninput = input.onchange = receive;
+  input.oncancel = () => { if (picking === input) { endPick(); impHide(); } };
+  return receive;
+}
+function chooseClips(many) {
+  if (importing) return;
+  endPick();
+  const temporary = $('skipSave').checked;
+  const old = $(many && !temporary ? 'picker' : 'singleVideo');
+  const input = old.cloneNode(false);
+  old.replaceWith(input);
+  picking = input;
+  const receive = bindPicker(input, temporary);
+  $('imp').parentNode.scrollTop = 0;
+  $('pickHelp').open = false;
+  impShow('Waiting for your selection…', null, 'Choose a video or GIF. For a local file, tap Choose File.');
+  // Some browsers populate the file list without delivering change on return.
+  pollTimer = setInterval(() => { if (!document.hidden && picking === input) receive(); }, 500);
+  waitTimer = setTimeout(() => {
+    clearInterval(pollTimer);
+    if (picking === input) {
+      impShow('Waiting for the file…', null, 'PoseReel hasn’t received a file. Try dragging the clip here or selecting it from Files.');
+      $('pickHelp').open = true;
+    }
+  }, 30000);
+  input.click();
+}
+bindPicker($('picker'), false);
+bindPicker($('singleVideo'), true);
+$('addBtn').onclick = $('addBtn2').onclick = () => chooseClips(!appleMobile);
+$('pickMany').onclick = () => chooseClips(true);
+function updatePickMode() {
+  $('pickMany').hidden = !appleMobile || $('skipSave').checked;
+  $('addBtn2').textContent = appleMobile || $('skipSave').checked ? 'Add one clip' : 'Add clips';
+}
+$('skipSave').onchange = updatePickMode;
+updatePickMode();
+const clipsView = $('clipsView');
+clipsView.addEventListener('dragover', e => {
+  e.preventDefault();
+  if (importing || storage.open || !Array.from(e.dataTransfer.types).includes('Files')) return;
+  e.dataTransfer.dropEffect = 'copy';
+  clipsView.classList.add('dropping');
+});
+clipsView.addEventListener('dragleave', e => {
+  if (!clipsView.contains(e.relatedTarget)) clipsView.classList.remove('dropping');
+});
+clipsView.addEventListener('drop', e => {
+  e.preventDefault();
+  clipsView.classList.remove('dropping');
+  if (importing || storage.open) return;
+  const files = Array.from(e.dataTransfer.files);
+  const temporary = $('skipSave').checked;
+  if (!files.length) return toast('No video file received. Try Add → Choose File.', 5000);
+  if (temporary && files.length > 1) return toast('Drop one video at a time with Skip saving on.');
+  endPick();
+  $('pickHelp').open = false;
+  $('imp').parentNode.scrollTop = 0;
+  importClips(files, temporary);
+});
 function deadline(work, ms, message) {
   let timer;
   return Promise.race([work, new Promise((_, reject) => {
     timer = setTimeout(() => reject(new Error(message)), ms);
   })]).finally(() => clearTimeout(timer));
 }
-async function importClips(e) {
-  const input = e.target, temporary = input === $('singleVideo');
-  const files = [...input.files];
-  if (importing || storage.open || (picking && picking !== input)) return;
-  picking = null;
-  if (!files.length) { impHide(); return; }
+async function importClips(files, temporary) {
+  if (importing || storage.open || !files.length) return;
   importing = true; clearTimeout(waitTimer); show('clipsView');
   $('storageBtn').disabled = $('addBtn').disabled = true;
   let n = 0; const failed = [];
@@ -639,6 +705,8 @@ async function importClips(e) {
       impShow(head, at(0.05), 'File received · ' + mb(f.size));
       const c = existing || { id, name: f.name, file: f, size: f.size, added: Date.now() };
       try {
+        if (f.type.startsWith('image/') && f.type !== 'image/gif' && !/\.gif$/i.test(f.name))
+          throw new Error('Choose a video or animated GIF, not a still photo.');
         if (!f.size) throw new Error('Empty file. Download the original and try again.');
         if (!existing) {
           await new Promise(resolve => setTimeout(resolve, 0));
@@ -667,7 +735,7 @@ async function importClips(e) {
         finally { c.saving = false; renderClips(); }
       }
     }
-  } finally { input.value = ''; importing = false; $('storageBtn').disabled = !db; $('addBtn').disabled = false; renderClips(); }
+  } finally { importing = false; $('storageBtn').disabled = !db; $('addBtn').disabled = false; renderClips(); }
   if (failed.length) {
     impShow('Import problem', 1, failed.join(' · '));
     toast(failed[0], 9000);

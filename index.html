@@ -384,7 +384,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24h';
+const APP_VERSION = '2026-12-24i-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -721,26 +721,58 @@ function makeZoom(el, target, fitBtn) {
     const W = el.clientWidth, H = el.clientHeight;
     z.x = Math.min(0, Math.max(W - W * z.s, z.x)); z.y = Math.min(0, Math.max(H - H * z.s, z.y));
   };
-  z.reset = () => { z.s = 1; z.x = z.y = 0; z.apply(); };
-  // where the fingers are: their midpoint and how far apart (one finger: 1)
+  z.reset = () => { z.pts.clear(); was = null; z.s = 1; z.x = z.y = 0; z.apply(); };
   const grip = () => {
     const [a, b = a] = z.pts.values(), r = el.getBoundingClientRect();
-    return { x: (a.x + b.x) / 2 - r.left, y: (a.y + b.y) / 2 - r.top, d: a === b ? 1 : Math.hypot(a.x - b.x, a.y - b.y) || 1 };
+    return { x: (a.clientX + b.clientX) / 2 - r.left, y: (a.clientY + b.clientY) / 2 - r.top,
+      d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) };
   };
-  const at = e => z.pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
-  el.onpointerdown = e => { el.setPointerCapture(e.pointerId); at(e); was = grip(); };
-  el.onpointermove = e => {
-    if (!z.pts.has(e.pointerId)) return;
-    at(e);
-    const g = grip(), s = Math.min(10, Math.max(1, z.s * g.d / was.d)), k = s / z.s;
+  const rebase = () => {
+    was = z.pts.size ? grip() : null;
+    if (!was && z.s <= 1.01) z.reset();
+    else if (z.pts.size < 2 && z.lastScale === Infinity) z.apply();
+  };
+  const move = () => {
+    if (!was || z.pts.size > 2) return;
+    const g = grip();
+    const s = z.pts.size === 2 && was.d && g.d ? Math.min(10, Math.max(1, z.s * g.d / was.d)) : z.s;
+    const k = s / z.s;
     z.x = g.x - (was.x - z.x) * k; z.y = g.y - (was.y - z.y) * k; z.s = s;
     was = g; z.clamp(); z.apply();
   };
-  el.onpointerup = el.onpointercancel = e => {
-    z.pts.delete(e.pointerId);
-    if (z.pts.size) was = grip(); else if (z.s <= 1.01) z.reset();
-    if (el === stage && z.lastScale === Infinity) z.apply();
+
+  // A missed lift must never leave a stationary finger anchoring the next swipe.
+  // Use the live touch list, rebasing even if contacts changed during a move.
+  const useTouches = 'ontouchstart' in window || (navigator.maxTouchPoints > 0 && 'TouchEvent' in window);
+  const syncTouches = e => {
+    const live = Array.from(e.touches).filter(t => el.contains(t.target) && !fitBtn?.contains(t.target));
+    const same = live.length === z.pts.size && live.every(t => z.pts.has(t.identifier));
+    z.pts.clear();
+    for (const t of live) z.pts.set(t.identifier, t);
+    if (same && e.type === 'touchmove') move(); else rebase();
   };
+  if (useTouches) for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel'])
+    el.addEventListener(type, syncTouches, { passive: true });
+
+  // Mouse, pen and browsers with pointer events only.
+  const skip = e => useTouches && e.pointerType === 'touch';
+  el.onpointerdown = e => {
+    if (skip(e)) return;
+    if (e.isPrimary) z.pts.clear();
+    el.setPointerCapture(e.pointerId);
+    z.pts.set(e.pointerId, e); rebase();
+  };
+  el.onpointermove = e => {
+    if (skip(e) || !z.pts.has(e.pointerId)) return;
+    z.pts.set(e.pointerId, e); move();
+  };
+  el.onpointerup = el.onpointercancel = el.onlostpointercapture = e => {
+    if (!skip(e) && z.pts.delete(e.pointerId)) rebase();
+  };
+  const interrupt = () => { if (z.pts.size) { z.pts.clear(); rebase(); } };
+  window.addEventListener('blur', interrupt);
+  window.addEventListener('pagehide', interrupt);
+  document.addEventListener('visibilitychange', interrupt);
   if (fitBtn) { fitBtn.onpointerdown = e => e.stopPropagation(); fitBtn.onclick = z.reset; }
   return z;
 }

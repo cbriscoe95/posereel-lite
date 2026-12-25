@@ -227,12 +227,35 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
   .tools{flex-wrap:wrap}.tools button{flex:1 1 30%}
 }
 @media (prefers-reduced-motion:reduce){.prog i{transition:none}.prog.busy{animation:none}}
+dialog{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:20px;padding:18px;width:min(94vw,480px);max-height:82vh;overscroll-behavior:contain}
+dialog::backdrop{background:#000a}
+dialog h2,dialog p{margin:0}
+dialog h2{font-size:21px;letter-spacing:-.02em}
+dialog p,.diskRow small{color:#abb1bb;font-size:13px;overflow-wrap:anywhere}
+dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
+.diskRow{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line)}
+.diskRow span{overflow-wrap:anywhere}
+.diskRow small{display:block}
+.diskRow button{font-size:14px;flex-shrink:0}
+.diskRow b{white-space:nowrap;font-variant-numeric:tabular-nums}
+.diskHead{position:sticky;top:-18px;background:var(--bg);margin-top:-9px;z-index:1}
+#diskTotal{font-size:30px;letter-spacing:-.04em}
+#diskSummary{padding:14px;margin:14px 0;background:var(--p1);border-radius:14px}
+#diskBar{display:flex;height:10px;border-radius:6px;overflow:hidden;margin:10px 0;background:var(--p3)}
+#diskLegend .diskRow{padding:5px 0;font-size:14px;border:0}
+#diskLegend i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:8px}
+.danger{color:#ff9696}
+#diskReset{margin-top:22px;width:100%}
+#diskMsg{color:var(--acc);margin-top:10px}
+#ask p{margin:10px 0 18px}
+#ask form{display:flex;justify-content:flex-end;gap:10px}
 </style>
 </head>
 <body>
 <section id="clipsView" class="view">
   <div class="top">
     <div class="tt"><div class="brand">Pose<b>Reel</b> Lite</div><h1>Clips</h1></div>
+    <button class="pill" id="storageBtn" disabled>Storage</button>
     <button id="addBtn" class="pri pill" aria-label="Add clips"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add</button>
     <input id="singleVideo" type="file" hidden>
     <input id="picker" type="file" accept="video/*,image/gif,.mov,.mp4,.m4v,.gif" multiple hidden>
@@ -381,12 +404,34 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
     <button id="lbShow" aria-label="Show the controls"><svg class="i" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6"/></svg></button>
   </div>
 </div>
+<dialog id="storage" aria-labelledby="diskTitle">
+  <div class="diskRow diskHead"><h2 id="diskTitle">Storage &amp; Cache</h2><button id="diskClose" class="ghost">Done</button></div>
+  <p id="diskMsg" role="status"></p>
+  <div id="diskBody" hidden>
+    <div id="diskSummary"><strong id="diskTotal"></strong> in media
+      <div id="diskBar" aria-hidden="true"></div><div id="diskLegend"></div>
+      <p id="diskFree" style="margin-top:10px"></p>
+    </div>
+    <h3>Free up space</h3>
+    <p>Clearing cache keeps clips, stars, settings and loop markers.</p>
+    <div class="diskRow"><span>Playback cache<small>GIF frames and in-memory previews</small></span><button id="diskPlayback" aria-label="Clear playback cache">Clear</button></div>
+    <div class="diskRow"><span>Cleaned frames<small>Clean loops again to restore them</small></span><button id="diskClean" aria-label="Clear cleaned frames">Clear</button></div>
+    <h3>Clips by size</h3>
+    <p>Removing a clip keeps its stars and settings. Originals in Photos and Files stay untouched.</p>
+    <div id="diskList"></div>
+    <button class="danger" id="diskReset">Reset PoseReel…</button>
+  </div>
+</dialog>
+<dialog id="ask" aria-labelledby="askTitle" aria-describedby="askText">
+  <h2 id="askTitle"></h2><p id="askText"></p>
+  <form method="dialog"><button value="cancel" autofocus>Cancel</button><button id="askYes" value="yes"></button></form>
+</dialog>
 <div id="toast" hidden></div>
 <script>
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24j';
+const APP_VERSION = '2026-12-24k-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -564,19 +609,28 @@ function deadline(work, ms, message) {
 async function importClips(e) {
   const input = e.target, temporary = input === $('singleVideo');
   const files = [...input.files];
-  if (importing || (picking && picking !== input)) return;
+  if (importing || storage.open || (picking && picking !== input)) return;
   picking = null;
   if (!files.length) { impHide(); return; }
   importing = true; clearTimeout(waitTimer); show('clipsView');
-  $('addBtn').disabled = true;
+  $('storageBtn').disabled = $('addBtn').disabled = true;
   let n = 0; const failed = [];
   const total = files.length;
   try {
+    if (db && !temporary) {
+      impShow('Checking storage…', null);
+      const free = await availableSpace();
+      const bytes = files.reduce((sum, f) => sum + (clips.some(c => !c.unsaved && c.id === fileId(f)) ? 0 : f.size), 0);
+      if (free != null && bytes && bytes * 1.1 > free && !await confirmDisk('Storage may run out',
+        fmtBytes(bytes) + ' selected. The browser estimates ' + fmtBytes(free) + ' available. Cancel to free space or turn on Skip saving for a single video.', 'Try anyway')) {
+        impHide(); return;
+      }
+    }
     for (let i = 0; i < total; i++) {
       const f = files[i];
       const head = (total > 1 ? `Adding clip ${i + 1} of ${total}: ` : 'Adding ') + f.name;
       const at = k => (i + k) / total;
-      const id = f.name + '|' + f.size + '|' + (f.lastModified || 0);
+      const id = fileId(f);
       const existing = clips.find(c => c.id === id);
       if (existing && (!existing.unsaved || temporary)) {
         if (total === 1 && !$('clipsView').hidden) openClip(existing);
@@ -613,7 +667,7 @@ async function importClips(e) {
         finally { c.saving = false; renderClips(); }
       }
     }
-  } finally { input.value = ''; importing = false; $('addBtn').disabled = false; }
+  } finally { input.value = ''; importing = false; $('storageBtn').disabled = !db; $('addBtn').disabled = false; renderClips(); }
   if (failed.length) {
     impShow('Import problem', 1, failed.join(' · '));
     toast(failed[0], 9000);
@@ -717,18 +771,172 @@ $('clipGrid').onclick = async e => {
     e.stopPropagation();
     const c = clips[+d.dataset.del];
     if (d.dataset.armed !== '1') { d.dataset.armed = '1'; d.textContent = 'Remove?'; d.style.minWidth = '84px'; setTimeout(() => { if (d.isConnected) { d.dataset.armed = ''; d.textContent = '×'; d.style.minWidth = ''; } }, 2500); return; }
-    clips.splice(clips.indexOf(c), 1);
-    if (c.url) URL.revokeObjectURL(c.url);
-    if (c.thumb) URL.revokeObjectURL(c.thumb);
-    if (gal.clip === c) showPick();
-    if (eng && eng.c === c) engClose();
-    try { localStorage.removeItem('prl.fps.' + c.id); } catch {}
-    await del('clips', c.id).catch(() => {});
-    await cacheDrop(c.id);
-    renderClips(); return;
+    try { await removeClip(c); } catch { toast('Could not remove the clip. Try again.'); }
+    return;
   }
   const t = e.target.closest('.tile');
   if (t) openClip(clips[+t.dataset.i]);
+};
+
+/* ---------- storage management ---------- */
+const fileId = f => f.name + '|' + f.size + '|' + (f.lastModified || 0);
+function fmtBytes(bytes) {
+  const i = Math.min(3, Math.floor(Math.log2(Math.max(1, bytes)) / 10));
+  return (bytes / 1024 ** i).toFixed(i ? 1 : 0) + [' B', ' KB', ' MB', ' GB'][i];
+}
+async function availableSpace() {
+  try {
+    const { quota, usage } = await deadline(navigator.storage.estimate(), 1500, 'Estimate unavailable');
+    if (Number.isFinite(quota) && Number.isFinite(usage)) return Math.max(0, quota - usage);
+  } catch {}
+  return null;
+}
+function confirmDisk(title, detail, action) {
+  const dialog = $('ask');
+  $('askTitle').textContent = title;
+  $('askText').textContent = detail;
+  $('askYes').textContent = action;
+  $('askYes').className = action === 'Try anyway' ? 'pri' : 'danger';
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.onclose = () => resolve(dialog.returnValue === 'yes');
+    dialog.showModal();
+  });
+}
+// Visit records one at a time. No video data or frame pixels are decoded.
+function walkRecords(store, visit) {
+  const req = store.openCursor();
+  req.onsuccess = () => {
+    const row = req.result;
+    if (!row) return;
+    visit(row.value, row);
+    row.continue();
+  };
+}
+function mediaTransaction(stores, run) {
+  return new Promise((resolve, reject) => {
+    const t = db.transaction(stores, 'readwrite');
+    t.oncomplete = resolve;
+    t.onabort = () => reject(t.error);
+    try { run(t); } catch (err) { t.abort(); reject(err); }
+  });
+}
+async function removeClip(c) {
+  if (!clips.includes(c)) return;
+  if (eng?.c === c) engClose();
+  if (db) await mediaTransaction(['clips', 'fcache'], t => {
+    t.objectStore('clips').delete(c.id);
+    const store = t.objectStore('fcache');
+    const keys = store.index('clip').openKeyCursor(IDBKeyRange.only(c.id));
+    keys.onsuccess = () => {
+      const key = keys.result;
+      if (key) { store.delete(key.primaryKey); key.continue(); }
+    };
+  });
+  if (!clips.includes(c)) return;
+  clips.splice(clips.indexOf(c), 1);
+  if (c.url) URL.revokeObjectURL(c.url);
+  if (c.thumb) URL.revokeObjectURL(c.thumb);
+  if (gal.clip === c) showPick();
+  delete cacheUse[c.id]; lsSet('cacheUse', cacheUse);
+  try { localStorage.removeItem('prl.fps.' + c.id); } catch {}
+  renderClips();
+}
+const storage = $('storage');
+let diskBusy = false;
+$('diskClose').onclick = () => storage.close();
+storage.oncancel = e => { if (diskBusy) e.preventDefault(); };
+$('storageBtn').onclick = () => {
+  if (importing || picking) return toast('Finish choosing clips or dismiss the waiting message first.');
+  storage.showModal();
+  storage.scrollTop = 0;
+  refreshStorage();
+};
+async function refreshStorage(action, success) {
+  if (diskBusy) return;
+  diskBusy = true;
+  $('diskClose').disabled = true;
+  $('diskBody').hidden = true;
+  $('diskMsg').textContent = action ? 'Updating storage…' : 'Measuring media…';
+  try {
+    if (action) await action();
+    const gifIds = new Set(clips.filter(c => c.gif).map(c => c.id));
+    // Older records predate the kind field. Only GIFs cache ordinary frames.
+    const isPlayback = r => r.kind ? r.kind === 'gif' : gifIds.has(r.clip) || /\.gif\|\d+\|\d+$/i.test(r.clip);
+    let playback = 0, clean = 0;
+    const byClip = new Map();
+    await tx('fcache', 'readonly', store => walkRecords(store, r => {
+      const size = r.blob.size;
+      if (isPlayback(r)) playback += size; else clean += size;
+      byClip.set(r.clip, (byClip.get(r.clip) || 0) + size);
+    }));
+    let starred = 0;
+    await tx('frames', 'readonly', store => walkRecords(store, r => { starred += r.blob.size; }));
+    const sourceSize = c => c.unsaved ? 0 : c.size + (c.thumbBlob?.size || 0);
+    const rows = [
+      ['Saved clips', clips.reduce((n, c) => n + sourceSize(c), 0), 'var(--acc)'],
+      ['Starred frames', starred, 'var(--star)'],
+      ['Playback cache', playback, '#62c7fa'],
+      ['Cleaned frames', clean, '#b099ff']
+    ];
+    const total = rows.reduce((n, r) => n + r[1], 0);
+    $('diskTotal').textContent = fmtBytes(total);
+    $('diskBar').innerHTML = rows.map(([, n, color]) => `<i style="width:${100 * n / (total || 1)}%;background:${color}"></i>`).join('');
+    $('diskLegend').innerHTML = rows.map(([label, n, color]) => `<div class="diskRow"><span><i style="background:${color}"></i>${label}</span><b>${fmtBytes(n)}</b></div>`).join('');
+    const free = await availableSpace();
+    $('diskFree').textContent = free == null ? 'Browser storage estimate unavailable.' : 'About ' + fmtBytes(free) + ' available to this site, estimated by the browser.';
+    const size = c => sourceSize(c) + (byClip.get(c.id) || 0);
+    const sorted = [...clips].sort((a, b) => size(b) - size(a));
+    $('diskList').innerHTML = sorted.map((c, i) => `<div class="diskRow"><span>${esc(c.name)}<small>${fmtBytes(size(c))} including cache${c.unsaved ? ' · Temporary clip' : ''}</small></span><button data-remove="${i}" class="danger">Remove</button></div>`).join('') || '<p>No clips added.</p>';
+    $('diskList').onclick = async e => {
+      const c = sorted[e.target.dataset.remove];
+      if (c && await confirmDisk('Remove clip?', c.name + ' and its cached frames will be removed from PoseReel. Stars and settings will stay.', 'Remove'))
+        refreshStorage(() => removeClip(c), 'Clip removed.');
+    };
+    const clear = async gif => {
+      const title = gif ? 'Clear playback cache?' : 'Clear cleaned frames?';
+      const message = gif ? 'Cached GIF frames and previews will be rebuilt when needed.' : 'Saved clean loops will need to be processed again.';
+      if (!await confirmDisk(title, message + ' Clips and stars will stay.', 'Clear')) return;
+      refreshStorage(async () => {
+        engClose(); showPick();
+        if (gif) {
+          for (const c of clips) c.ix = null;
+        }
+        const removed = new Set();
+        await tx('fcache', 'readwrite', store => walkRecords(store, (r, row) => {
+          if (isPlayback(r) === gif) { row.delete(); removed.add(r.clip); }
+        }));
+        for (const id of removed) delete cacheUse[id];
+        lsSet('cacheUse', cacheUse);
+      }, gif ? 'Playback cache cleared.' : 'Cleaned frames cleared.');
+    };
+    $('diskPlayback').onclick = () => clear(true);
+    $('diskClean').disabled = !clean;
+    $('diskClean').onclick = () => clear(false);
+    $('diskBody').hidden = false;
+    $('diskMsg').textContent = success || '';
+  } catch {
+    $('diskMsg').textContent = 'Could not access storage. Close other PoseReel tabs and try again.';
+  } finally {
+    diskBusy = false;
+    $('diskClose').disabled = false;
+  }
+}
+$('diskReset').onclick = async () => {
+  if (!await confirmDisk('Reset PoseReel?', 'This permanently removes all PoseReel clips, starred frames, caches and settings in this browser. Originals in Photos and Files are safe. This cannot be undone.', 'Reset PoseReel')) return;
+  diskBusy = true; $('diskClose').disabled = true;
+  $('diskBody').hidden = true; $('diskMsg').textContent = 'Resetting…';
+  try {
+    engClose();
+    const stores = ['clips', 'frames', 'fcache'];
+    await mediaTransaction(stores, t => stores.forEach(name => t.objectStore(name).clear()));
+    clearTimeout(cacheCount.h);
+    for (const key of Object.keys(localStorage)) if (key.startsWith('prl.')) localStorage.removeItem(key);
+    location.reload();
+  } catch {
+    diskBusy = false; $('diskClose').disabled = false;
+    $('diskMsg').textContent = 'Reset could not finish. Reload to check your library.';
+  }
 };
 
 /* ---------- tabs ---------- */
@@ -1129,7 +1337,8 @@ function out(E, f, n = E.byTs.get(f.timestamp)) {
     }
     if (store && !E.closed && !E.have[n]) {
       const blob = await toBlob(cv, CACHE_Q);
-      try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.have[n] = 1; E.done++; cacheCount(E.c.id, blob.size); }
+      if (E.closed) return;
+      try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob, kind: 'gif' }); E.have[n] = 1; E.done++; cacheCount(E.c.id, blob.size); }
       catch { if (!await cacheRoom(E.c.id)) E.noStore = true; }
     }
   }).finally(() => { E.pend--; if (E.pool.length < 3) E.pool.push(cv); });
@@ -1530,7 +1739,7 @@ function loadClean(E, n) {
 async function saveClean(E, n, img) {
   const blob = await toBlob(grab(img, 0), CLEAN_Q);
   while (blob && !E.closed) {
-    try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob }); E.saved.add(n); cacheCount(E.c.id, blob.size); wake(); return true; }
+    try { await put('fcache', { id: E.c.id + '#' + n, clip: E.c.id, n, blob, kind: 'clean' }); E.saved.add(n); cacheCount(E.c.id, blob.size); wake(); return true; }
     catch (e) {
       const old = Object.entries(cacheUse).filter(([id]) => id !== E.c.id).sort((x, y) => x[1].used - y[1].used)[0];
       if (!e || e.name !== 'QuotaExceededError' || !old) return false;
@@ -3315,6 +3524,7 @@ function perfReadout() {
   } catch {}
   if (!db) $('storeNote').textContent = 'This browser is not letting the app keep clips, so they will be gone when you close it. Stars and settings still try to save.';
   renderClips();
+  $('storageBtn').disabled = !db;
   $('verNote').textContent = 'Version ' + APP_VERSION + (PERF ? ' · speed readout on' : '');
   $('verNote').onclick = () => { try { localStorage.setItem('prl.perf', PERF ? '0' : '1'); } catch {} location.reload(); };
   if (PERF) perfReadout();

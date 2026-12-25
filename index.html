@@ -252,7 +252,9 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
 #pickHelp{margin:-4px 0 10px;color:var(--mut);font-size:14px}
 #pickHelp summary{padding:12px 0;cursor:pointer;color:var(--ink)}
 #pickHelp p{margin:0 0 10px}
-#clipsView.dropping::after{content:'Drop video or GIF here';position:fixed;inset:12px;z-index:10;display:grid;place-items:center;text-align:center;border:2px dashed var(--acc);border-radius:18px;background:#101509ed;color:var(--acc);font-size:20px;font-weight:650;pointer-events:none}
+#clipsView.dropping::before,#clipsView.dropping::after{position:fixed;z-index:10;pointer-events:none}
+#clipsView.dropping::before{content:'';inset:8px;border:2px dashed var(--acc);border-radius:18px}
+#clipsView.dropping::after{content:'Drop video or GIF here';left:50%;top:50%;transform:translate(-50%,-50%);white-space:nowrap;padding:10px 18px;border-radius:22px;background:var(--acc);color:var(--acc-ink);font-weight:650}
 </style>
 </head>
 <body>
@@ -441,7 +443,7 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24l';
+const APP_VERSION = '2026-12-24m-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -648,18 +650,30 @@ function updatePickMode() {
 $('skipSave').onchange = updatePickMode;
 updatePickMode();
 const clipsView = $('clipsView');
+// iOS can cancel an external transfer without sending drop, dragleave or
+// dragend. Expire only the visual hint. A delayed drop must still import.
+let dropHintTimer;
+function clearDropHint() {
+  clearTimeout(dropHintTimer);
+  clipsView.classList.remove('dropping');
+}
+for (const type of ['drop', 'dragend', 'blur', 'focus', 'pagehide', 'pointerdown', 'touchstart'])
+  window.addEventListener(type, clearDropHint, { capture: true, passive: true });
+document.addEventListener('visibilitychange', clearDropHint);
+window.addEventListener('keydown', e => { if (e.key === 'Escape') clearDropHint(); });
 clipsView.addEventListener('dragover', e => {
   e.preventDefault();
-  if (importing || storage.open || !Array.from(e.dataTransfer.types).includes('Files')) return;
+  if (importing || storage.open || !Array.from(e.dataTransfer.types).includes('Files')) return clearDropHint();
   e.dataTransfer.dropEffect = 'copy';
   clipsView.classList.add('dropping');
+  clearTimeout(dropHintTimer);
+  dropHintTimer = setTimeout(clearDropHint, 1200);
 });
 clipsView.addEventListener('dragleave', e => {
-  if (!clipsView.contains(e.relatedTarget)) clipsView.classList.remove('dropping');
+  if (!clipsView.contains(e.relatedTarget)) clearDropHint();
 });
 clipsView.addEventListener('drop', e => {
   e.preventDefault();
-  clipsView.classList.remove('dropping');
   if (importing || storage.open) return;
   const files = Array.from(e.dataTransfer.files);
   const temporary = $('skipSave').checked;

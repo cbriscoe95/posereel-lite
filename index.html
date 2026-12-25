@@ -234,10 +234,12 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
   <div class="top">
     <div class="tt"><div class="brand">Pose<b>Reel</b> Lite</div><h1>Clips</h1></div>
     <button id="addBtn" class="pri pill" aria-label="Add clips"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add</button>
+    <input id="singleVideo" type="file" hidden>
     <input id="picker" type="file" accept="video/*,image/gif,.mov,.mp4,.m4v,.gif" multiple hidden>
   </div>
   <div class="scroll">
-    <div id="imp" class="imp" hidden>
+    <label class="switch" style="margin-bottom:12px"><span>Skip saving the video<small>Open one video until reload. Settings, stars and cleaned frames can still be saved.</small></span><input id="skipSave" type="checkbox"></label>
+    <div id="imp" class="imp" role="status" hidden>
       <div class="improw"><span id="impMsg"></span><button id="impX" class="ghost" aria-label="Hide">×</button></div>
       <div class="prog busy"><i id="impBar"></i></div>
       <div class="impsub" id="impSub"></div>
@@ -384,7 +386,7 @@ button.wide{min-height:52px;font-size:16px;border-radius:14px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24i';
+const APP_VERSION = '2026-12-24j-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -409,15 +411,18 @@ function idb() {
     } catch { res(null); }
   });
 }
-function tx(store, mode, fn) {
+function tx(store, mode, fn, timeout) {
   return new Promise((res, rej) => {
     if (!db) return res(null);
     try {
       const t = db.transaction(store, mode), s = t.objectStore(store);
       const out = fn(s);
-      t.oncomplete = () => res(out && 'result' in out ? out.result : out);
-      t.onerror = () => rej(t.error);
-      t.onabort = () => rej(t.error);
+      const timer = timeout && setTimeout(() => {
+        try { t.abort(); } catch { return; } // Already committed.
+        rej(new Error('Storage timed out'));
+      }, timeout);
+      t.oncomplete = () => { clearTimeout(timer); res(out && 'result' in out ? out.result : out); };
+      t.onerror = t.onabort = () => { clearTimeout(timer); rej(t.error); };
     } catch (e) { rej(e); }
   });
 }
@@ -524,31 +529,46 @@ let importing = false, waitTimer = null;
 const mb = n => (n / 1048576).toFixed(n < 10485760 ? 1 : 0) + ' MB';
 function impShow(msg, frac, sub) {
   $('imp').hidden = false; $('impMsg').textContent = msg;
+  $('impBar').parentNode.classList.toggle('busy', frac == null);
   $('impBar').style.width = frac == null ? '0' : Math.round(frac * 100) + '%';
   $('impSub').textContent = sub || '';
 }
 function impHide() { $('imp').hidden = true; clearTimeout(waitTimer); renderClips(); }
-$('impX').onclick = () => { if (!importing) impHide(); else $('imp').hidden = true; };
+$('impX').onclick = () => { if (!importing) { picking = null; impHide(); } else $('imp').hidden = true; };
+// Show the handoff before opening the system sheet. Focus can return before
+// change, after it, or never. Only the picker itself tells us when files arrive.
+let picking = null;
 $('addBtn').onclick = $('addBtn2').onclick = () => {
-  $('picker').click();
-  // when the picker closes, iOS may still be copying the video out of Photos before the app gets it
-  const back = () => {
-    if (document.visibilityState === 'hidden') return;
-    window.removeEventListener('focus', back); document.removeEventListener('visibilitychange', back);
-    setTimeout(() => {
-      if (importing) return;
-      show('clipsView');
-      impShow('Getting the video from Photos…', null, 'iOS is preparing it. Long or large videos can take a minute.'); renderClips();
-      clearTimeout(waitTimer); waitTimer = setTimeout(() => { if (!importing) impHide(); }, 180000);
-    }, 600);
-  };
-  setTimeout(() => { window.addEventListener('focus', back); document.addEventListener('visibilitychange', back); }, 300);
+  if (importing) return;
+  const input = $('skipSave').checked ? $('singleVideo') : $('picker');
+  picking = input;
+  clearTimeout(waitTimer);
+  $('imp').parentNode.scrollTop = 0;
+  impShow('Waiting for your selection…', null, 'For large videos, you can choose a file from Files.');
+  waitTimer = setTimeout(() => {
+    if (picking === input) impShow('Waiting for the file…', null,
+      'PoseReel hasn’t received it yet. Try one downloaded video or choose a local copy from Files.');
+  }, 15000);
+  input.click();
 };
-$('picker').addEventListener('cancel', () => { if (!importing) impHide(); });
-$('picker').onchange = async e => {
-  const files = [...e.target.files]; e.target.value = '';
+for (const input of [$('picker'), $('singleVideo')]) {
+  input.oncancel = () => { if (picking === input) { picking = null; impHide(); } };
+  input.onchange = importClips;
+}
+function deadline(work, ms, message) {
+  let timer;
+  return Promise.race([work, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms);
+  })]).finally(() => clearTimeout(timer));
+}
+async function importClips(e) {
+  const input = e.target, temporary = input === $('singleVideo');
+  const files = [...input.files];
+  if (importing || (picking && picking !== input)) return;
+  picking = null;
   if (!files.length) { impHide(); return; }
-  importing = true; clearTimeout(waitTimer); show('clipsView'); renderClips();
+  importing = true; clearTimeout(waitTimer); show('clipsView');
+  $('addBtn').disabled = true;
   let n = 0; const failed = [];
   const total = files.length;
   try {
@@ -557,30 +577,52 @@ $('picker').onchange = async e => {
       const head = (total > 1 ? `Adding clip ${i + 1} of ${total}: ` : 'Adding ') + f.name;
       const at = k => (i + k) / total;
       const id = f.name + '|' + f.size + '|' + (f.lastModified || 0);
-      if (clips.some(c => c.id === id)) continue;
-      const c = { id, name: f.name, file: f, size: f.size, added: Date.now(), gif: await isGif(f).catch(() => false) };
-      impShow(head, at(0.05), `Reading the ${c.gif ? 'GIF' : 'video'} (${mb(f.size)})…`);
-      try { await (c.gif ? probeGif : probe)(c); } catch (err) { failed.push(f.name + ': ' + (err && err.message || 'unknown problem')); if (c.url) URL.revokeObjectURL(c.url); continue; }
-      if (!c.gif) {
-        impShow(head, at(0.3), 'Reading the frame index…');
-        try { c.ix = await readIndex(f); c.fps = c.ix.fps; } catch {}
+      const existing = clips.find(c => c.id === id);
+      if (existing && (!existing.unsaved || temporary)) {
+        if (total === 1 && !$('clipsView').hidden) openClip(existing);
+        continue;
       }
-      clips.unshift(c); n++;
+      impShow(head, at(0.05), 'File received · ' + mb(f.size));
+      const c = existing || { id, name: f.name, file: f, size: f.size, added: Date.now() };
+      try {
+        if (!f.size) throw new Error('Empty file. Download the original and try again.');
+        if (!existing) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+          c.gif = !f.type.startsWith('video/') && await deadline(isGif(f), 15000, 'File read stalled. Try a local copy in Files.');
+          if (temporary && c.gif) throw new Error('Turn off Skip saving to add GIFs.');
+          impShow(head, at(0.15), 'Opening ' + (c.gif ? 'GIF' : 'video') + '…');
+          await (c.gif ? probeGif : probe)(c);
+          // The playback engine reads the frame index on demand. Don't hold
+          // every selected video's sample tables in memory during a batch.
+        }
+      } catch (err) {
+        failed.push(f.name + ' — ' + (err?.message || 'Cannot read file'));
+        if (!existing && c.url) URL.revokeObjectURL(c.url);
+        continue;
+      }
+      if (!existing) clips.unshift(c);
+      n++;
+      c.saving = !!db && !temporary;
+      c.unsaved = !c.saving;
       renderClips();
-      if (db) {
-        impShow(head, at(0.5), `Saving to phone storage (${mb(f.size)})…`);
-        try { await put('clips', { id, name: c.name, file: c.file, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps, gif: c.gif }); }
-        catch { c.unsaved = true; }
+      if (total === 1 && !$('clipsView').hidden) openClip(c);
+      if (c.saving) {
+        impShow(head, at(0.5), 'Saving to phone storage · ' + mb(f.size));
+        try { await tx('clips', 'readwrite', store => store.put({ id, name: c.name, file: f, size: f.size, added: c.added, dur: c.dur, w: c.w, h: c.h, thumbBlob: c.thumbBlob, fps: c.fps, gif: c.gif }), 120000); }
+        catch { c.unsaved = true; failed.push(f.name + ' — Could not save. Available until reload. Check free storage.'); }
+        finally { c.saving = false; renderClips(); }
       }
-      impShow(head, at(1), 'Done');
     }
-  } finally { importing = false; }
-  impShow(n ? (n === 1 ? 'Clip added' : n + ' clips added') : 'Nothing added', 1, '');
-  clearTimeout(waitTimer); waitTimer = setTimeout(() => { if (!importing) impHide(); }, 1500);
-  if (failed.length) toast((failed.length > 1 ? failed.length + ' files could not be opened. ' : 'Could not open ') + failed[0], 9000);
-  if (clips.some(c => c.unsaved)) toast('Phone storage is full: some clips will be gone next time');
-  if (n === 1 && files.length === 1) openClip(clips[0]);
-};
+  } finally { input.value = ''; importing = false; $('addBtn').disabled = false; }
+  if (failed.length) {
+    impShow('Import problem', 1, failed.join(' · '));
+    toast(failed[0], 9000);
+  } else {
+    impShow(temporary ? 'Video opened' : n ? (n === 1 ? 'Clip added' : n + ' clips added') : 'Already in Clips', 1, '');
+    waitTimer = setTimeout(impHide, 1500);
+  }
+}
+
 
 /* MP4/MOV boxes: finding the index (exact frames, below), and saying why a clip would not open */
 const rd = async (blob, a, b) => new Uint8Array(await blob.slice(a, b).arrayBuffer());
@@ -628,7 +670,7 @@ async function openPlayable(c) {
   try { const v = await helperVideo(url); c.url = url; return v; }
   catch (e) {
     URL.revokeObjectURL(url);
-    const info = await inspect(f);
+    const info = await deadline(inspect(f), 5000, 'Could not read video details. Try a local copy in Files.');
     const names = info.codecs.map(t => CODEC_NAMES[t] || t);
     const detail = names.length ? 'tracks: ' + names.join(', ') : (info.why || 'no tracks found');
     throw new Error(e.message + ` (${detail}; ${f.type || 'no type'}, ${mb(f.size)}; app ${APP_VERSION})`);
@@ -641,8 +683,8 @@ async function probe(c) {
   try {
     c.dur = v.duration; c.w = v.videoWidth; c.h = v.videoHeight;
     if (!c.w || !c.h) throw new Error('no picture found in the file');
-    await seekTo(v, Math.min(0.5, (isFinite(c.dur) ? c.dur : 1) / 3));
-    try { c.thumbBlob = await toBlob(grab(v, 0, 360), .8); c.thumb = c.thumbBlob ? URL.createObjectURL(c.thumbBlob) : ''; } catch {}
+    if (v.readyState < 2) return;
+    try { c.thumbBlob = await deadline(toBlob(grab(v, 0, 360), .8), 2000, 'Thumbnail unavailable'); c.thumb = c.thumbBlob ? URL.createObjectURL(c.thumbBlob) : ''; } catch {}
   } finally { dropVideo(v); }
 }
 
@@ -662,7 +704,7 @@ function renderClips() {
       ${c.thumb ? `<img src="${c.thumb}" alt="">` : '<div class="ph"></div>'}
       ${c.fps ? `<span class="chipx">${Math.round(c.fps)} fps</span>` : ''}${n ? `<span class="chipx st">★ ${n}</span>` : ''}
       <button class="del" data-del="${i}" aria-label="Remove clip">×</button>
-      <div class="cap"><span>${esc(c.name)}</span><small>${fmt(c.dur).replace(/\.\d+$/, '')}</small></div></div>`;
+      <div class="cap"><span>${esc(c.name)}</span><small>${c.saving ? 'Saving… · ' : c.unsaved ? 'Until reload · ' : ''}${fmt(c.dur).replace(/\.\d+$/, '')}</small></div></div>`;
   }).join('');
   [...$('clipGrid').querySelectorAll('.tile img')].forEach(img => {
     const c = clips[+img.parentNode.dataset.i];
@@ -680,6 +722,7 @@ $('clipGrid').onclick = async e => {
     if (c.thumb) URL.revokeObjectURL(c.thumb);
     if (gal.clip === c) showPick();
     if (eng && eng.c === c) engClose();
+    try { localStorage.removeItem('prl.fps.' + c.id); } catch {}
     await del('clips', c.id).catch(() => {});
     await cacheDrop(c.id);
     renderClips(); return;
@@ -1691,7 +1734,7 @@ function openClip(c, startFrame) {
     if (startFrame == null) { med.currentTime = s.a ?? 0; play(); }
     await E.ready;
     if (cur !== c || session !== viewerSession) return;
-    if (E.ix && c.fps !== E.ix.fps) { c.fps = E.ix.fps; persistMeta(c); }
+    if (E.ix && c.fps !== E.ix.fps) { c.fps = E.ix.fps; if (!c.unsaved && clips.includes(c)) lsSet('fps.' + c.id, c.fps); }
     fps = c.fps || 30;
     renderSpeeds(); renderMarks(); updMeta();
     $('tDur').textContent = fmt(dur);
@@ -2295,7 +2338,7 @@ function showPick() {
   gio.disconnect(); clearThumbs(); gal.clip = null; $('fgrid').style.padding = '0';
   $('gbar').hidden = $('gHead').hidden = $('gCountRow').hidden = true; $('fgrid').innerHTML = ''; $('gNote').textContent = '';
   $('gPick').hidden = !clips.length;
-  $('gClips').innerHTML = clips.map((c, i) => `<button class="tile" data-gi="${i}">${c.thumb ? `<img src="${c.thumb}" alt="">` : '<div class="ph"></div>'}<div class="cap"><span>${esc(c.name)}</span><small>${fmt(c.dur).replace(/\.\d+$/, '')}</small></div></button>`).join('');
+  $('gClips').innerHTML = clips.map((c, i) => `<button class="tile" data-gi="${i}">${c.thumb ? `<img src="${c.thumb}" alt="">` : '<div class="ph"></div>'}<div class="cap"><span>${esc(c.name)}</span><small>${c.saving ? 'Saving… · ' : c.unsaved ? 'Until reload · ' : ''}${fmt(c.dur).replace(/\.\d+$/, '')}</small></div></button>`).join('');
 }
 $('gClips').onclick = e => { const t = e.target.closest('[data-gi]'); if (t) setGalClip(clips[+t.dataset.gi]); };
 $('gClip').onclick = showPick;
@@ -2524,11 +2567,6 @@ async function galleryCapture(star) {
 $('lbSave').onclick = () => galleryCapture(false);
 $('lbStar').onclick = () => galleryCapture(true);
 $('lbOpen').onclick = () => { const c = gal.clip, n = gal.list[lb.i]; closeLb(); openClip(c, n); };
-async function persistMeta(c) {
-  if (!db) return;
-  try { const r = await tx('clips', 'readonly', store => store.get(c.id)); if (r) { r.fps = c.fps; await put('clips', r); } } catch {}
-}
-
 /* ---------- the look: the desktop app's Adjust and Curves presets, with its maths (web/lookmath.js, web/curves.js) ---------- */
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 /** The monotone cubic (Fritsch–Carlson) through pts [[x, y], ...], as a function on 0..1. */
@@ -3269,7 +3307,7 @@ function perfReadout() {
     saved.sort((a, b) => b.added - a.added);
     for (const r of saved) {
       if (!r.file) continue;
-      clips.push({ ...r, url: URL.createObjectURL(r.file), thumb: r.thumbBlob ? URL.createObjectURL(r.thumbBlob) : '' });
+      clips.push({ ...r, fps: lsGet('fps.' + r.id, r.fps), url: URL.createObjectURL(r.file), thumb: r.thumbBlob ? URL.createObjectURL(r.thumbBlob) : '' });
     }
     frames = (await getAll('frames')).map(f => ({ ...f, url: URL.createObjectURL(f.blob) }));
     // since 2026-12-20a only GIF frames are saved (video frames are decoded again when needed): free the space
@@ -3285,7 +3323,7 @@ function perfReadout() {
     // a new version took over: reload once so the screen shows it
     let reloaded = false;
     const had = !!navigator.serviceWorker.controller;
-    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !importing && !exp.busy && (!cur || med.paused)) { reloaded = true; location.reload(); } });
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (had && !reloaded && !picking && !clips.some(c => c.unsaved) && !importing && !exp.busy && (!cur || med.paused)) { reloaded = true; location.reload(); } });
   }
   try { navigator.storage?.persist?.(); } catch {}
 })();

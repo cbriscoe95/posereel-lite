@@ -249,10 +249,6 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
 #diskMsg{color:var(--acc);margin-top:10px}
 #ask p{margin:10px 0 18px}
 #ask form{display:flex;justify-content:flex-end;gap:10px}
-#pickHelp{margin:-4px 0 10px;color:var(--mut);font-size:14px}
-#pickHelp summary{padding:12px 0;cursor:pointer;color:var(--ink)}
-#pickHelp p{margin:0 0 10px}
-#clipsView.dropping::after{content:'Drop video or GIF here';position:fixed;inset:12px;z-index:10;display:grid;place-items:center;text-align:center;border:2px dashed var(--acc);border-radius:18px;background:#101509ed;color:var(--acc);font-size:20px;font-weight:650;pointer-events:none}
 </style>
 </head>
 <body>
@@ -260,18 +256,11 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
   <div class="top">
     <div class="tt"><div class="brand">Pose<b>Reel</b> Lite</div><h1>Clips</h1></div>
     <button class="pill" id="storageBtn" disabled>Storage</button>
-    <button id="addBtn" class="pri pill" aria-label="Add clips"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Add</button>
-    <input id="singleVideo" type="file" hidden>
-    <input id="picker" type="file" accept="video/*,image/gif,.mov,.mp4,.m4v,.gif" multiple hidden>
+    <button id="addBtn" class="pri pill" aria-label="Add from Files"><svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>Files</button>
+    <input id="picker" type="file" multiple hidden>
   </div>
   <div class="scroll">
     <label class="switch" style="margin-bottom:12px"><span>Skip saving the video<small>Open one video until reload. Settings, stars and cleaned frames can still be saved.</small></span><input id="skipSave" type="checkbox"></label>
-    <details id="pickHelp">
-      <summary>More ways to add clips</summary>
-      <p>Drag a video or GIF onto this screen. On iPhone, hold and drag the clip in Photos, then use another finger to switch back here and release.</p>
-      <p>If Photos stalls, use Add → Choose File for a clip in Files. Saving a copy from Hidden to Files puts that copy outside the Hidden album.</p>
-      <button id="pickMany" hidden>Add multiple clips</button>
-    </details>
     <div id="imp" class="imp" role="status" hidden>
       <div class="improw"><span id="impMsg"></span><button id="impX" class="ghost" aria-label="Hide">×</button></div>
       <div class="prog busy"><i id="impBar"></i></div>
@@ -279,9 +268,9 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
     </div>
     <div id="clipGrid" class="grid"></div>
     <div id="clipsEmpty" class="empty" hidden>
-      <h2>Pick clips to watch</h2>
-      <div>Choose videos or GIFs from Photos or Files. Nothing is uploaded: they stay on this phone.</div>
-      <button class="pri" id="addBtn2">Add clips</button>
+      <h2>Add clips from Files</h2>
+      <div>Choose videos or GIFs saved in Files. For large clips, download them to your device first. Nothing is uploaded.</div>
+      <button class="pri" id="addBtn2">Choose files</button>
     </div>
     <p class="note" id="storeNote"></p>
     <p class="note" id="verNote"></p>
@@ -441,7 +430,7 @@ dialog h3{color:var(--ink);font-size:16px;margin:20px 0 6px}
 {
 const $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-const APP_VERSION = '2026-12-24l';
+const APP_VERSION = '2026-12-24m-preview';
 // a small readout of how hard the app is working, for checking speed on the phone: tap the version line under
 // Clips to turn it on or off (or open the app with ?perf=1 / ?perf=0)
 try { const m = /[?&]perf=([01])/.exec(location.search); if (m) localStorage.setItem('prl.perf', m[1]); } catch {}
@@ -589,8 +578,8 @@ function impShow(msg, frac, sub) {
   $('impSub').textContent = sub || '';
 }
 function impHide() { $('imp').hidden = true; clearTimeout(waitTimer); renderClips(); }
-// WebKit configures a different Photos selection limit for single inputs.
-// Keep bulk selection available, independent of whether the clip will be saved.
+// Request a generic document on iOS. Media accept lists can route to
+// Photos, while desktop browsers may hide MOV/MP4 under an octet-stream filter.
 const appleMobile = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
   (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 let picking = null, pollTimer;
@@ -614,61 +603,37 @@ function bindPicker(input, temporary) {
   input.oncancel = () => { if (picking === input) { endPick(); impHide(); } };
   return receive;
 }
-function chooseClips(many) {
+function chooseClips() {
   if (importing) return;
   endPick();
   const temporary = $('skipSave').checked;
-  const old = $(many && !temporary ? 'picker' : 'singleVideo');
+  const old = $('picker');
   const input = old.cloneNode(false);
+  input.multiple = !temporary;
+  if (appleMobile) input.accept = 'application/octet-stream';
   old.replaceWith(input);
   picking = input;
   const receive = bindPicker(input, temporary);
   $('imp').parentNode.scrollTop = 0;
-  $('pickHelp').open = false;
-  impShow('Waiting for your selection…', null, 'Choose a video or GIF. For a local file, tap Choose File.');
+  impShow('Waiting for your selection…', null, 'Select a local video or GIF in Files.');
   // Some browsers populate the file list without delivering change on return.
   pollTimer = setInterval(() => { if (!document.hidden && picking === input) receive(); }, 500);
   waitTimer = setTimeout(() => {
     clearInterval(pollTimer);
     if (picking === input) {
-      impShow('Waiting for the file…', null, 'PoseReel hasn’t received a file. Try dragging the clip here or selecting it from Files.');
-      $('pickHelp').open = true;
+      impShow('Waiting for the file…', null, 'If the file is in cloud storage, download it in Files first and try again.');
     }
   }, 30000);
   input.click();
 }
 bindPicker($('picker'), false);
-bindPicker($('singleVideo'), true);
-$('addBtn').onclick = $('addBtn2').onclick = () => chooseClips(!appleMobile);
-$('pickMany').onclick = () => chooseClips(true);
-function updatePickMode() {
-  $('pickMany').hidden = !appleMobile || $('skipSave').checked;
-  $('addBtn2').textContent = appleMobile || $('skipSave').checked ? 'Add one clip' : 'Add clips';
-}
-$('skipSave').onchange = updatePickMode;
-updatePickMode();
-const clipsView = $('clipsView');
-clipsView.addEventListener('dragover', e => {
-  e.preventDefault();
-  if (importing || storage.open || !Array.from(e.dataTransfer.types).includes('Files')) return;
-  e.dataTransfer.dropEffect = 'copy';
-  clipsView.classList.add('dropping');
-});
-clipsView.addEventListener('dragleave', e => {
-  if (!clipsView.contains(e.relatedTarget)) clipsView.classList.remove('dropping');
-});
-clipsView.addEventListener('drop', e => {
-  e.preventDefault();
-  clipsView.classList.remove('dropping');
-  if (importing || storage.open) return;
-  const files = Array.from(e.dataTransfer.files);
-  const temporary = $('skipSave').checked;
-  if (!files.length) return toast('No video file received. Try Add → Choose File.', 5000);
-  if (temporary && files.length > 1) return toast('Drop one video at a time with Skip saving on.');
-  endPick();
-  $('pickHelp').open = false;
-  $('imp').parentNode.scrollTop = 0;
-  importClips(files, temporary);
+$('addBtn').onclick = $('addBtn2').onclick = chooseClips;
+$('skipSave').onchange = () => {
+  $('addBtn2').textContent = $('skipSave').checked ? 'Choose one video' : 'Choose files';
+};
+// Don't let an accidental external drop navigate away from an open library.
+for (const type of ['dragover', 'drop']) document.addEventListener(type, e => {
+  if (e.dataTransfer && Array.from(e.dataTransfer.types).includes('Files')) e.preventDefault();
 });
 function deadline(work, ms, message) {
   let timer;
@@ -705,8 +670,8 @@ async function importClips(files, temporary) {
       impShow(head, at(0.05), 'File received · ' + mb(f.size));
       const c = existing || { id, name: f.name, file: f, size: f.size, added: Date.now() };
       try {
-        if (f.type.startsWith('image/') && f.type !== 'image/gif' && !/\.gif$/i.test(f.name))
-          throw new Error('Choose a video or animated GIF, not a still photo.');
+        if (!f.type.startsWith('video/') && f.type !== 'image/gif' && !/\.(mov|mp4|m4v|webm|gif|mkv|avi|3gp|mpg|mpeg)$/i.test(f.name))
+          throw new Error('Choose a video or GIF from Files.');
         if (!f.size) throw new Error('Empty file. Download the original and try again.');
         if (!existing) {
           await new Promise(resolve => setTimeout(resolve, 0));
